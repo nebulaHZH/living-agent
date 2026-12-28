@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -10,6 +11,8 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from openai import OpenAI
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_LLM_CONFIG_PATH = Path(__file__).resolve().parents[2] / "data" / "llm_config.json"
 
@@ -158,6 +161,60 @@ def _parse_json_object(raw: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _parse_decision(raw: str) -> dict[str, Any]:
+    """解析 think() 的最终输出；若模型返回非 JSON 纯文本，则兜底作为直接回复避免静默丢失。"""
+    raw_text = raw.strip()
+    if not raw_text:
+        return {}
+    parsed = _parse_json_object(raw_text)
+    if parsed:
+        return parsed
+    return {"thought": "", "should_send": True, "reply_message": raw_text}
+
+
+def _estimate_messages_chars(messages: list[dict[str, Any]]) -> int:
+    total = 0
+    for msg in messages:
+        content = msg.get("content")
+        if isinstance(content, str):
+            total += len(content)
+        elif content is not None:
+            total += len(json.dumps(content, ensure_ascii=False))
+        tool_calls = msg.get("tool_calls")
+        if tool_calls:
+            total += len(json.dumps(tool_calls, ensure_ascii=False))
+    return total
+
+
+def _find_tool_turn_starts(convo: list[dict[str, Any]], start_idx: int) -> list[int]:
+    """定位从 start_idx 起每一轮 assistant(tool_calls) 的起始索引，保证切分不拆散 tool 协议对。"""
+    starts: list[int] = []
+    for idx in range(start_idx, len(convo)):
+        msg = convo[idx]
+        if msg.get("role") == "assistant" and msg.get("tool_calls"):
+            starts.append(idx)
+    return starts
+
+
+def _fallback_truncate_tool_slice(messages: list[dict[str, Any]], max_chars: int = 500) -> str:
+    lines: list[str] = []
+    for msg in messages:
+        role = msg.get("role", "")
+        if role == "assistant" and msg.get("tool_calls"):
+            names = [
+                str((tc.get("function") or {}).get("name", ""))
+                for tc in msg.get("tool_calls", [])
+                if isinstance(tc, dict)
+            ]
+            lines.append(f"- 调用工具：{', '.join(n for n in names if n)}")
+        elif role == "tool":
+            text = str(msg.get("content") or "")
+            if len(text) > max_chars:
+                text = text[:max_chars] + "...（已截断）"
+            lines.append(f"  结果：{text}")
+    return "\n".join(lines)
+
+
 class LLMClient(Protocol):
     """LLM 与向量能力抽象，便于测试注入 mock 实现。"""
 
@@ -188,6 +245,8 @@ class OpenAILLMClient:
         embedding_api_key: str | None = None,
         embedding_base_url: str | None = None,
         embedding_model: str | None = None,
+        max_context_chars: int = 24000,
+        keep_recent_tool_turns: int = 2,
     ) -> None:
         key = (api_key if api_key is not None else os.getenv("OPENAI_API_KEY", "")).strip()
         if not key:
@@ -197,6 +256,8 @@ class OpenAILLMClient:
         self.embedding_model = (
             (embedding_model or os.getenv("OPENAI_EMBEDDING_MODEL", "")).strip() or "text-embedding-3-small"
         )
+        self.max_context_chars = max(4000, int(max_context_chars))
+        self.keep_recent_tool_turns = max(1, int(keep_recent_tool_turns))
         self._client = OpenAI(api_key=key, base_url=url)
         emb_key = (
             embedding_api_key if embedding_api_key is not None else os.getenv("OPENAI_EMBEDDING_API_KEY", "")
@@ -212,6 +273,99 @@ class OpenAILLMClient:
         resp = self._embedding_client.embeddings.create(model=self.embedding_model, input=text)
         return list(resp.data[0].embedding)
 
+    def _compact_tool_history(self, convo: list[dict[str, Any]], base_len: int) -> list[dict[str, Any]]:
+        """当单轮工具调用上下文超过 max_context_chars 时，压缩较早的工具交互，保留最近 N 步原始结果。"""
+        if _estimate_messages_chars(convo) <= self.max_context_chars:
+            return convo
+
+        turn_starts = _find_tool_turn_starts(convo, base_len)
+        if len(turn_starts) <= self.keep_recent_tool_turns:
+            return convo
+
+        cutoff = turn_starts[-self.keep_recent_tool_turns]
+        old_slice = convo[base_len:cutoff]
+        if not old_slice:
+            return convo
+
+        transcript_parts: list[str] = []
+        for msg in old_slice:
+            role = msg.get("role", "")
+            if role == "assistant" and msg.get("tool_calls"):
+                calls = json.dumps(msg.get("tool_calls"), ensure_ascii=False)
+                transcript_parts.append(f"[assistant tool_calls] {calls[:1500]}")
+            elif role == "tool":
+                transcript_parts.append(f"[tool result] {str(msg.get('content') or '')[:4000]}")
+            elif msg.get("content"):
+                transcript_parts.append(f"[{role}] {str(msg.get('content'))[:2000]}")
+        transcript = "\n".join(transcript_parts)
+
+        try:
+            resp = self._client.chat.completions.create(
+                model=self.model,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "请将下面多步工具调用与返回结果压缩为一段精炼的中文要点摘要（不超过 800 字），"
+                            "保留关键文件路径、核心数字/结论、已读取内容与尚未解决的问题，只输出摘要正文。"
+                        ),
+                    },
+                    {"role": "user", "content": transcript},
+                ],
+                temperature=0.2,
+            )
+            summary = (resp.choices[0].message.content or "").strip()
+        except Exception:
+            logger.warning("In-turn tool context compression failed; falling back to truncation", exc_info=True)
+            summary = ""
+
+        if not summary:
+            summary = _fallback_truncate_tool_slice(old_slice)
+
+        summary_msg = {
+            "role": "user",
+            "content": f"【前序工具调用压缩摘要】\n{summary}",
+        }
+        return [*convo[:base_len], summary_msg, *convo[cutoff:]]
+
+    def summarize_context(self, session_id: str, messages: list[dict[str, str]]) -> dict[str, Any]:
+        """将滑出短期窗口的旧对话提炼为海马体记忆条目，并评估重要度（high / normal / low）。"""
+        transcript = "\n".join(f"{m.get('role', 'user')}: {m.get('content', '')}" for m in messages)
+        resp = self._client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "请将以下即将滑出短期工作记忆的对话历史提炼为一条海马体记忆总结，只输出严格 JSON：\n"
+                        "{\n"
+                        '  "topic": "一句话主题（不超过24字）",\n'
+                        '  "summary": "提炼后的中文摘要，保留重要事实、用户偏好、文件/论文结论或约定",\n'
+                        '  "tags": ["关键标签1", "关键标签2"],\n'
+                        '  "importance": "high" | "normal" | "low",\n'
+                        '  "emotion_deltas": {"valence": -0.2~0.2, "arousal": -0.2~0.2}\n'
+                        "}\n"
+                        "评估标准：仅寒暄/过程性对话/无长期价值细节标为 low；"
+                        "含用户身份、偏好、项目/论文关键结论或明确约定的标为 normal 或 high。"
+                    ),
+                },
+                {"role": "user", "content": f"会话：{session_id}\n\n{transcript}"},
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.2,
+        )
+        raw = (resp.choices[0].message.content or "").strip()
+        parsed = _parse_json_object(raw)
+        if parsed and str(parsed.get("summary") or "").strip():
+            return parsed
+        return {
+            "topic": f"会话上下文归档（{session_id}）",
+            "summary": raw or transcript[:300],
+            "tags": ["context_archive"],
+            "importance": "low",
+            "emotion_deltas": {},
+        }
+
     def think(
         self,
         messages: list[dict[str, Any]],
@@ -222,6 +376,7 @@ class OpenAILLMClient:
         temperature: float | None = None,
     ) -> dict[str, Any]:
         convo = list(messages)
+        base_len = len(convo)
         tool_schemas = [t.to_openai_schema() for t in tools] if tools else None
 
         for _ in range(max(1, max_steps)):
@@ -234,7 +389,7 @@ class OpenAILLMClient:
             msg = resp.choices[0].message
             tool_calls = getattr(msg, "tool_calls", None) or []
             if not tool_calls or tool_dispatcher is None:
-                return _parse_json_object(msg.content or "")
+                return _parse_decision(msg.content or "")
 
             convo.append(msg.model_dump(exclude_none=True))
             for tc in tool_calls:
@@ -247,7 +402,14 @@ class OpenAILLMClient:
                         "content": json.dumps(result, ensure_ascii=False),
                     }
                 )
+            convo = self._compact_tool_history(convo, base_len)
 
+        convo.append(
+            {
+                "role": "user",
+                "content": "工具调用已达本轮步数上限，请立即基于以上已获得的信息输出严格 JSON 决策，并在 reply_message 中直接回复用户。",
+            }
+        )
         final_kwargs: dict[str, Any] = {
             "model": self.model,
             "messages": convo,
@@ -256,7 +418,7 @@ class OpenAILLMClient:
         if temperature is not None:
             final_kwargs["temperature"] = temperature
         final_resp = self._client.chat.completions.create(**final_kwargs)
-        return _parse_json_object(final_resp.choices[0].message.content or "")
+        return _parse_decision(final_resp.choices[0].message.content or "")
 
     def compress(self, topic: str, summary: str, target_max_chars: int) -> str:
         resp = self._client.chat.completions.create(

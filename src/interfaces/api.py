@@ -15,8 +15,10 @@ from sqlalchemy.engine import Engine
 from sqlmodel import Session
 
 from src.agent.llm import LLMClient, LLMConfigStore, OpenAILLMClient, ToolSpec
+from src.agent.persona import MindStreamStore, PersonaStore
 from src.agent.sandbox import DockerSandbox
 from src.domain.event import EventPriority, IncomingEvent
+from src.interfaces.autostart import get_autostart_status, set_autostart
 from src.services.living import LivingAgentService, _outbox_dict
 from src.services.mind import MindLoop, should_wake_for_event
 from src.services.watcher import SandboxWatcher
@@ -34,6 +36,14 @@ class ConsolidateRequest(BaseModel):
 
 class RejectJobRequest(BaseModel):
     reason: str = ""
+
+
+class PersonaRequest(BaseModel):
+    content: str = Field(min_length=1)
+
+
+class AutostartRequest(BaseModel):
+    enabled: bool
 
 
 class SettingsRequest(BaseModel):
@@ -69,6 +79,8 @@ def create_app(
     sandbox: DockerSandbox | None = None,
     worker_manager: WorkerManager | None = None,
     settings_path: Path | None = None,
+    persona_path: Path | None = None,
+    mind_stream_path: Path | None = None,
 ) -> FastAPI:
     """构建 FastAPI 应用；LLM 惰性初始化以便 /、/status、/settings、/jobs 和 /outbox 无需 API Key。"""
     target_engine = engine or get_engine()
@@ -111,11 +123,32 @@ def create_app(
     else:
         tools = (active_sandbox.build_tools() if active_sandbox is not None else []) + workers.build_tools()
 
-    mind = MindLoop(target_engine, _get_llm, external_tools=tools)
+    persona_store = PersonaStore(persona_path) if persona_path is not None else PersonaStore()
+    mind_stream_store = MindStreamStore(mind_stream_path) if mind_stream_path is not None else None
+    mind = MindLoop(
+        target_engine,
+        _get_llm,
+        external_tools=tools,
+        persona_store=persona_store,
+        mind_stream_store=mind_stream_store,
+    )
     mind_holder.append(mind)
+    last_user_target: list[str] = ["web", "default"]
+
+    def _remember_target(channel: str | None, session_id: str | None) -> None:
+        ch = (channel or "").strip()
+        sid = (session_id or "").strip()
+        if ch and sid and ch != "sandbox":
+            last_user_target[0] = ch
+            last_user_target[1] = sid
+
     watcher: SandboxWatcher | None = None
     if active_sandbox is not None:
-        watcher = SandboxWatcher(active_sandbox.root_dir, mind.submit)
+        watcher = SandboxWatcher(
+            active_sandbox.root_dir,
+            mind.submit,
+            target_resolver=lambda: (last_user_target[0], last_user_target[1]),
+        )
         active_sandbox.on_agent_write = watcher.mark_self_written
 
     @asynccontextmanager
@@ -181,9 +214,15 @@ def create_app(
         return active_sandbox.list_all_files()
 
     @app.post("/sandbox/upload")
-    async def upload_sandbox_file(path: str, request: Request) -> dict[str, Any]:
+    async def upload_sandbox_file(
+        path: str,
+        request: Request,
+        channel: str | None = None,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
         if active_sandbox is None:
             raise HTTPException(status_code=503, detail="sandbox_disabled")
+        _remember_target(channel, session_id)
         data = await request.body()
         try:
             return active_sandbox.write_bytes(path, data)
@@ -240,6 +279,7 @@ def create_app(
 
     @app.post("/inbox")
     async def inbox(body: InboxRequest) -> dict[str, Any]:
+        _remember_target(body.channel, body.session_id)
         incoming = IncomingEvent(
             channel=body.channel,
             session_id=body.session_id,
@@ -351,10 +391,44 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    @app.get("/persona")
+    def get_persona() -> dict[str, Any]:
+        return {
+            "path": str(persona_store.path),
+            "content": persona_store.load(),
+        }
+
+    @app.post("/persona")
+    def save_persona(body: PersonaRequest) -> dict[str, Any]:
+        try:
+            saved = persona_store.save(body.content)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "path": str(persona_store.path),
+            "content": saved,
+        }
+
+    @app.get("/desktop/autostart")
+    def read_autostart() -> dict[str, Any]:
+        return get_autostart_status()
+
+    @app.post("/desktop/autostart")
+    def update_autostart(body: AutostartRequest) -> dict[str, Any]:
+        try:
+            return set_autostart(body.enabled)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"autostart_failed: {exc}") from exc
+
     @app.get("/status")
     def status() -> dict[str, Any]:
         with Session(target_engine) as session:
-            service = LivingAgentService(session, cached_llm)  # type: ignore[arg-type]
+            service = LivingAgentService(
+                session,
+                cached_llm,  # type: ignore[arg-type]
+                persona_store=persona_store,
+                mind_stream_store=mind_stream_store,
+            )
             return service.get_status()
 
     return app

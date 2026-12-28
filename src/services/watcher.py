@@ -22,10 +22,12 @@ class SandboxWatcher:
         on_event: Callable[[IncomingEvent], Awaitable[Any]],
         *,
         interval_seconds: float = 3.0,
+        target_resolver: Callable[[], tuple[str, str]] | None = None,
     ) -> None:
         self.root_dir = Path(root_dir)
         self.on_event = on_event
         self.interval_seconds = interval_seconds
+        self.target_resolver = target_resolver
         self._snapshot: dict[str, tuple[int, int]] = {}
         self._task: asyncio.Task[None] | None = None
         self._stop = False
@@ -73,9 +75,12 @@ class SandboxWatcher:
                 continue
             change = "created" if prev is None else "modified"
             label = "新增" if change == "created" else "修改"
+            target_channel, target_session_id = (
+                self.target_resolver() if self.target_resolver is not None else ("sandbox", "watcher")
+            )
             ev = IncomingEvent(
-                channel="sandbox",
-                session_id="watcher",
+                channel=target_channel or "web",
+                session_id=target_session_id or "default",
                 sender="sandbox_watcher",
                 content=f"检测到沙箱文件{label}：{rel_path}（{meta[1]} bytes）",
                 kind="event",

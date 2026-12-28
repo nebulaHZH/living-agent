@@ -110,6 +110,25 @@ class TestPlatformAndWatcher(unittest.TestCase):
         self.assertEqual(received[0].channel, "sandbox")
         self.assertEqual(received[0].kind, "event")
 
+        # 5) 传入 target_resolver 时，文件事件投递到用户当前对话框（例如 web:default）
+        routed: list[IncomingEvent] = []
+
+        async def _collect_routed(ev: IncomingEvent) -> None:
+            routed.append(ev)
+
+        routed_watcher = SandboxWatcher(
+            self.root,
+            _collect_routed,
+            interval_seconds=0.1,
+            target_resolver=lambda: ("web", "default"),
+        )
+        routed_watcher.init_baseline()
+        (self.root / "paper.pdf").write_bytes(b"%PDF-1.5")
+        asyncio.run(routed_watcher.scan_once())
+        self.assertEqual(len(routed), 1)
+        self.assertEqual(routed[0].channel, "web")
+        self.assertEqual(routed[0].session_id, "default")
+
     def test_settings_endpoint_masks_key_and_returns_503_when_missing(self) -> None:
         settings_file = Path(self._tmpdir.name) / "llm_config.json"
         import os

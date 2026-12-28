@@ -156,6 +156,11 @@ class DockerSandbox:
         }
 
     def _run_cmd(self, cmd: list[str], *, input_text: str | None = None, timeout: int = 30) -> subprocess.CompletedProcess[str]:
+        extra: dict[str, Any] = {}
+        if self._runner is subprocess.run:
+            no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            if no_window:
+                extra["creationflags"] = no_window
         try:
             return self._runner(
                 cmd,
@@ -164,6 +169,7 @@ class DockerSandbox:
                 capture_output=True,
                 timeout=timeout,
                 check=False,
+                **extra,
             )
         except FileNotFoundError as exc:
             raise RuntimeError(f"docker_unavailable: {exc}") from exc
@@ -225,6 +231,11 @@ class DockerSandbox:
         timeout = max(1, min(int(timeout_seconds), self.max_timeout_seconds))
         self.ensure_running()
         cmd = ["docker", "exec", "-i", "-w", "/workspace", self.container_name, "python3", "-"]
+        extra: dict[str, Any] = {}
+        if self._runner is subprocess.run:
+            no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            if no_window:
+                extra["creationflags"] = no_window
         try:
             res = self._runner(
                 cmd,
@@ -233,6 +244,7 @@ class DockerSandbox:
                 capture_output=True,
                 timeout=timeout,
                 check=False,
+                **extra,
             )
         except subprocess.TimeoutExpired as exc:
             stdout, _ = _truncate(_to_text(exc.stdout), self.max_output_chars)
@@ -245,6 +257,11 @@ class DockerSandbox:
             }
         except FileNotFoundError as exc:
             raise RuntimeError(f"docker_unavailable: {exc}") from exc
+
+        if self.on_agent_write is not None and self.root_dir.exists():
+            for entry in self.root_dir.rglob("*"):
+                if entry.is_file():
+                    self.on_agent_write(entry)
 
         stdout, out_trunc = _truncate(_to_text(res.stdout), self.max_output_chars)
         stderr, err_trunc = _truncate(_to_text(res.stderr), self.max_output_chars)

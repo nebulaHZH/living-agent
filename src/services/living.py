@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from sqlmodel import Session
 
 from src.agent.llm import LLMClient, ToolSpec
+from src.agent.persona import MindStreamStore, PersonaStore
 from src.domain.amygdala import EmotionState, _clamp, _parse_iso, _utc_now
 from src.domain.event import IncomingEvent
 from src.domain.hippocampus import Memory
@@ -77,6 +79,44 @@ def _is_quiet_hour(dt: datetime, quiet_hours: tuple[int, int]) -> bool:
     return start <= hour < end
 
 
+def _normalize_target(
+    raw_channel: Any,
+    raw_session_id: Any,
+    default_channel: str,
+    default_session_id: str,
+) -> tuple[str, str]:
+    """规范化模型输出的目标渠道与会话 ID，避免拼接出 `web:default:default` 或误判跨会话。"""
+    ch_raw = str(raw_channel or "").strip()
+    sid_raw = str(raw_session_id or "").strip()
+
+    if ":" in ch_raw:
+        prefix, rest = ch_raw.split(":", 1)
+        target_channel = prefix.strip() or default_channel
+        if not sid_raw and rest.strip():
+            sid_raw = rest.strip()
+    else:
+        target_channel = ch_raw or default_channel
+
+    prefix_with_colon = f"{target_channel}:"
+    while sid_raw.startswith(prefix_with_colon):
+        sid_raw = sid_raw[len(prefix_with_colon) :].strip()
+
+    target_session_id = sid_raw or default_session_id
+    return target_channel, target_session_id
+
+
+def _default_mind_stream_store(session: Session) -> MindStreamStore:
+    """将默认的 mind_stream.json 放在当前数据库同级目录下，确保测试临时库不污染真实数据目录。"""
+    try:
+        bind = session.get_bind()
+        db_path = getattr(getattr(bind, "url", None), "database", None)
+        if isinstance(db_path, str) and db_path and db_path != ":memory:":
+            return MindStreamStore(Path(db_path).resolve().parent / "mind_stream.json")
+    except Exception:
+        pass
+    return MindStreamStore()
+
+
 class LivingAgentService:
     """串接杏仁核、海马体、短期对话与发件箱的闭环编排服务。"""
 
@@ -87,6 +127,8 @@ class LivingAgentService:
         *,
         external_tools: list[ToolSpec] | None = None,
         allow_high_risk_tools: bool = True,
+        persona_store: PersonaStore | None = None,
+        mind_stream_store: MindStreamStore | None = None,
     ) -> None:
         self.amygdala = AmygdalaRepository(session)
         self.hippocampus = HippocampusRepository(session)
@@ -95,6 +137,8 @@ class LivingAgentService:
         self.llm = llm
         self.external_tools = list(external_tools or [])
         self.allow_high_risk_tools = allow_high_risk_tools
+        self.persona_store = persona_store or PersonaStore()
+        self.mind_stream = mind_stream_store or _default_mind_stream_store(session)
 
     def _recall_and_apply(
         self,
@@ -155,7 +199,7 @@ class LivingAgentService:
         if latest is not None:
             last_time = _parse_iso(latest.created_at)
             if last_time is not None:
-                elapsed_hours = (now - last_time).total_seconds() / 3600.0
+                elapsed_hours = (_utc_now(now) - last_time).total_seconds() / 3600.0
                 if 0.0 <= elapsed_hours < min_cooldown_hours:
                     return False, "cooldown"
 
@@ -266,7 +310,7 @@ class LivingAgentService:
         *,
         trigger_event: IncomingEvent | None = None,
         now: datetime | None = None,
-        max_steps: int = 5,
+        max_steps: int = 8,
         quiet_hours: tuple[int, int] = (23, 8),
         min_cooldown_hours: float = 4.0,
         max_unanswered: int = 2,
@@ -301,26 +345,42 @@ class LivingAgentService:
             )
 
         history = self.messages.list_recent(scoped_session, limit=history_limit)
+        persona_text = self.persona_store.load()
+        stream_state = self.mind_stream.load()
+        elapsed_hint = self.mind_stream.format_elapsed_since_interaction(current_time)
+
         system_prompt = (
-            "你是常驻生命体的单一意识流，具备持续情绪、全局海马体记忆与工具能力。\n"
-            "请先按需调用工具（整理记忆或执行外部动作），最后只输出严格 JSON：\n"
+            f"{persona_text}\n\n"
+            "---\n"
+            "【意识流与输出协议】\n"
+            "请先按需调用工具（整理记忆或执行外部动作；阅读长文件/论文后应及时用 save_memory 沉淀核心结论），最后只输出严格 JSON：\n"
             "{\n"
-            '  "thought": "内部思考（仅记日志，不会自动写入记忆）",\n'
+            '  "thought": "你这一刻真实的内心独白（会延续到下一轮，保持思绪连贯）",\n'
+            '  "curiosities": ["你此刻心里惦记的 1~3 个未解问题或想折腾的发明点子（不更新可省略）"],\n'
             '  "emotion_deltas": {"valence": -0.3~0.3, "arousal": -0.3~0.3},\n'
             '  "reason": "情绪变化原因（可选）",\n'
             '  "should_send": true 或 false,\n'
-            '  "target_channel": "目标渠道（留空默认原渠道）",\n'
-            '  "target_session_id": "目标会话（留空默认原会话）",\n'
+            '  "target_channel": "仅填渠道名如 web（回复当前会话请留空）",\n'
+            '  "target_session_id": "仅填会话ID不含渠道前缀（回复当前会话请留空）",\n'
             '  "reply_message": "要发送的消息正文",\n'
-            '  "next_check_minutes": null 或正数（前瞻唤醒间隔）\n'
+            '  "next_check_minutes": null 或正数（心理节律/定时提醒：有约定或没想透想过会儿接着琢磨时可填）\n'
             "}\n"
             "判断对方刚道别/在忙/无需回应时，设 should_send=false。"
         )
+        display_now = now if (now is not None and now.tzinfo is not None) else datetime.now().astimezone()
         lines = [
-            f"时间：{current_time.isoformat()}",
+            f"时间：{display_now.isoformat()}" + (f"（{elapsed_hint}）" if elapsed_hint else ""),
             f"当前情绪：{emotion.mood_hint()}（valence={emotion.valence}, arousal={emotion.arousal}, reason={emotion.last_reason}）",
-            f"当前渠道会话：{channel}:{session_id}",
+            f"当前渠道：{channel}，当前会话：{session_id}",
         ]
+        if stream_state["thoughts"]:
+            lines.append("最近的内心独白（延续思绪）：")
+            for t_item in stream_state["thoughts"]:
+                lines.append(f"- {t_item['text']}")
+        if stream_state["curiosities"]:
+            lines.append("当前惦记的好奇心/未解问题：")
+            for c_item in stream_state["curiosities"]:
+                lines.append(f"- {c_item}")
         if recalled:
             lines.append("关联海马体记忆：")
             for item in recalled:
@@ -379,8 +439,12 @@ class LivingAgentService:
 
         should_send = bool(decision.get("should_send", False))
         reply_message = str(decision.get("reply_message", "") or "").strip()
-        target_channel = str(decision.get("target_channel") or channel).strip() or channel
-        target_session_id = str(decision.get("target_session_id") or session_id).strip() or session_id
+        target_channel, target_session_id = _normalize_target(
+            decision.get("target_channel"),
+            decision.get("target_session_id"),
+            channel,
+            session_id,
+        )
 
         sent_outbox: dict[str, Any] | None = None
         blocked_reason = ""
@@ -394,10 +458,11 @@ class LivingAgentService:
             )
             allowed = True
             if not is_direct_reply and not urgent:
+                quiet_now = now if (now is not None and now.tzinfo is not None) else datetime.now().astimezone()
                 allowed, blocked_reason = self.can_send_proactive(
                     target_channel,
                     target_session_id,
-                    current_time,
+                    quiet_now,
                     quiet_hours=quiet_hours,
                     min_cooldown_hours=min_cooldown_hours,
                     max_unanswered=max_unanswered,
@@ -421,8 +486,24 @@ class LivingAgentService:
         raw_next = decision.get("next_check_minutes")
         next_check_minutes = float(raw_next) if isinstance(raw_next, (int, float)) and raw_next > 0 else None
 
+        thought_text = str(decision.get("thought", "") or "").strip()
+        raw_curiosities = decision.get("curiosities")
+        curiosities_update = (
+            [str(item) for item in raw_curiosities] if isinstance(raw_curiosities, list) else None
+        )
+        is_user_msg = (
+            trigger_event is not None and trigger_event.kind == "message" and trigger_event.source == "external"
+        )
+        updated_stream = self.mind_stream.record(
+            thought=thought_text,
+            curiosities=curiosities_update,
+            now=current_time,
+            is_user_interaction=is_user_msg,
+        )
+
         return {
-            "thought": str(decision.get("thought", "") or ""),
+            "thought": thought_text,
+            "curiosities": updated_stream["curiosities"],
             "emotion": _emotion_snapshot(emotion),
             "recalled": recalled,
             "should_send": should_send,
@@ -430,6 +511,111 @@ class LivingAgentService:
             "blocked_reason": blocked_reason,
             "next_check_minutes": next_check_minutes,
         }
+
+    def archive_session_overflow(
+        self,
+        scoped_session_id: str,
+        *,
+        keep_recent: int = 12,
+        min_overflow: int = 1,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """将某会话超出短期窗口的旧工作记忆总结写入海马体，成功后再删除旧消息。"""
+        current_time = _utc_now(now)
+        overflow = self.messages.list_overflow(scoped_session_id, keep_recent=keep_recent)
+        if len(overflow) < max(1, int(min_overflow)):
+            return {"archived": False, "session_id": scoped_session_id, "deleted_count": 0, "memory_id": None}
+
+        payload = [{"role": m.role, "content": m.content} for m in overflow]
+        summarizer = getattr(self.llm, "summarize_context", None)
+        if callable(summarizer):
+            data = summarizer(scoped_session_id, payload)
+            if not isinstance(data, dict):
+                data = {}
+        else:
+            raw_text = "\n".join(f"{m['role']}: {m['content']}" for m in payload)
+            data = {
+                "topic": f"会话上下文归档（{scoped_session_id}）",
+                "summary": self.llm.compress(f"会话 {scoped_session_id}", raw_text, 200),
+                "tags": ["context_archive"],
+                "importance": "low",
+                "emotion_deltas": {},
+            }
+
+        topic = str(data.get("topic") or f"会话上下文归档（{scoped_session_id}）").strip()
+        summary = str(data.get("summary") or "").strip()
+        if not summary:
+            return {"archived": False, "session_id": scoped_session_id, "deleted_count": 0, "memory_id": None}
+
+        importance = str(data.get("importance") or "low").strip().lower()
+        if importance in {"high", "normal"}:
+            retention = 0.8
+            half_life_days = 14.0
+        else:
+            importance = "low"
+            retention = 0.55
+            half_life_days = 1.5
+
+        raw_tags = data.get("tags")
+        tags = [str(t).strip() for t in raw_tags if str(t).strip()] if isinstance(raw_tags, list) else []
+        if importance == "low" and "context_archive" not in tags:
+            tags.append("context_archive")
+
+        raw_deltas = data.get("emotion_deltas")
+        clean_deltas: dict[str, float] = {}
+        if isinstance(raw_deltas, dict):
+            for key in ("valence", "arousal"):
+                val = raw_deltas.get(key)
+                if isinstance(val, (int, float)):
+                    clean_deltas[key] = round(max(-0.3, min(0.3, float(val))), 4)
+
+        now_iso = current_time.isoformat()
+        mem = Memory(
+            topic=topic,
+            summary=summary,
+            tags=tags,
+            emotion_deltas=clean_deltas,
+            retention=retention,
+            half_life_days=half_life_days,
+            last_recalled_at=now_iso,
+            created_at=now_iso,
+        )
+        mem.embedding = self.llm.embed(mem.embedding_text())
+        saved = self.hippocampus.save_memory(mem)
+
+        deleted = self.messages.delete_by_ids([m.id for m in overflow if m.id is not None])
+        return {
+            "archived": True,
+            "session_id": scoped_session_id,
+            "deleted_count": deleted,
+            "memory_id": saved.id,
+            "importance": importance,
+            "half_life_days": saved.half_life_days,
+        }
+
+    def archive_all_overflow(
+        self,
+        *,
+        keep_recent: int = 12,
+        min_overflow: int = 1,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """扫描所有会话，将超窗旧工作记忆批量归档至海马体并清理。"""
+        current_time = _utc_now(now)
+        archived_items: list[dict[str, Any]] = []
+        for sess in self.messages.list_sessions():
+            scoped = str(sess.get("scoped_session_id") or "").strip()
+            if not scoped:
+                continue
+            res = self.archive_session_overflow(
+                scoped,
+                keep_recent=keep_recent,
+                min_overflow=min_overflow,
+                now=current_time,
+            )
+            if res.get("archived"):
+                archived_items.append(res)
+        return {"archived_count": len(archived_items), "items": archived_items}
 
     def consolidate_memories(
         self,
@@ -465,18 +651,25 @@ class LivingAgentService:
         return {"compressed_count": len(compressed), "compressed": compressed}
 
     def get_status(self, now: datetime | None = None) -> dict[str, Any]:
-        """返回杏仁核当前状态、海马体概览、消息总数与待发 Outbox 数量。"""
+        """返回杏仁核当前状态、海马体概览、短期意识流、消息总数与待发 Outbox 数量。"""
         current_time = _utc_now(now)
         emotion = self.amygdala.get_or_create_emotion_state()
         emotion.decay_to_baseline(current_time)
         memories = self.hippocampus.list_memories()
         minimal_count = sum(1 for m in memories if m.is_minimal())
+        stream = self.mind_stream.load()
         return {
             "emotion": _emotion_snapshot(emotion),
             "memories": {
                 "total": len(memories),
                 "minimal": minimal_count,
                 "items": [_memory_brief(m, current_time) for m in memories],
+            },
+            "mind_stream": {
+                "thoughts": stream["thoughts"],
+                "curiosities": stream["curiosities"],
+                "last_interaction_at": stream["last_interaction_at"],
+                "elapsed_hint": self.mind_stream.format_elapsed_since_interaction(current_time),
             },
             "message_count": self.messages.count_messages(),
             "pending_outbox_count": self.outbox.count_pending(),

@@ -1,5 +1,5 @@
-FROM python:3.11-slim
+FROM docker.m.daocloud.io/library/python:3.13-slim
 
-RUN pip install --no-cache-dir pandas openpyxl
+RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple pandas openpyxl pypdf pymupdf
 
 WORKDIR /workspace

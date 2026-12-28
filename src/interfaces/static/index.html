@@ -814,6 +814,78 @@
   }
   .settings-btn:hover { background: var(--surface-soft); border-color: var(--border); color: var(--ink); }
   .settings-btn.warn { color: var(--amber-ink); background: var(--amber-bg); }
+  .sidebar-utils {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
+  }
+  .util-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 6px;
+    border-radius: 8px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .util-row:hover { background: var(--surface-soft); color: var(--ink); }
+  .curiosity-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--canvas);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .curiosity-ask {
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 9999px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--ink);
+    flex-shrink: 0;
+  }
+  .curiosity-ask:hover { background: var(--ink-primary); color: #fff; border-color: var(--ink-primary); }
+  .thought-timeline {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border-left: 1.5px solid var(--border);
+    margin-left: 5px;
+    padding-left: 11px;
+  }
+  .thought-node { position: relative; font-size: 12px; line-height: 1.5; color: var(--muted); }
+  .thought-node::before {
+    content: "";
+    position: absolute;
+    left: -15px;
+    top: 6px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--sage);
+  }
+  .thought-time { font-size: 10.5px; color: var(--subtle); display: block; margin-bottom: 1px; }
+  .persona-textarea {
+    width: 100%;
+    min-height: 280px;
+    resize: vertical;
+    padding: 10px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--canvas);
+    font-size: 12.5px;
+    line-height: 1.6;
+    outline: none;
+  }
+  .persona-textarea:focus { border-color: var(--ink-primary); background: var(--card); }
 
   @media (max-width: 1024px) {
     .sidebar { display: none; }
@@ -826,13 +898,13 @@
   <!-- Left Slim Sidebar -->
   <aside class="sidebar">
     <div class="brand">
-      <div class="brand-mark" aria-label="living-agent">
+      <div class="brand-mark" aria-label="氢仔">
         <span class="brand-ring"><span class="brand-core"></span></span>
         <span class="brand-dot" id="brandDot"></span>
       </div>
       <div>
-        <div class="brand-title">living-agent</div>
-        <div class="brand-sub">自主数字生命体</div>
+        <div class="brand-title">氢仔</div>
+        <div class="brand-sub">后台常驻 · 数字生命体</div>
       </div>
     </div>
 
@@ -858,6 +930,17 @@
 
     <div class="session-list" id="sessionList"></div>
 
+    <div class="sidebar-utils">
+      <button class="util-row" id="btnOpenPersona" type="button">
+        <span>人格档案 (persona.md)</span>
+        <span style="font-size:11px;color:var(--subtle);">编辑</span>
+      </button>
+      <label class="util-row" style="cursor:pointer;">
+        <span>开机后台自启</span>
+        <input type="checkbox" id="autostartToggle" />
+      </label>
+    </div>
+
     <div class="sidebar-footer">
       <div style="display:flex;align-items:center;gap:6px;">
         <span class="status-dot" id="footerDot"></span>
@@ -873,6 +956,7 @@
       <div class="topbar-left">
         <span class="active-title" id="activeTitle">web:default</span>
         <span class="chan-pill" id="activeChannel">网页</span>
+        <span class="hint-text tabular" id="elapsedHint" style="margin-left:4px;"></span>
       </div>
       <div class="topbar-right">
         <button class="mood-pill tabular" id="moodPillBtn" title="点击查看杏仁核与海马体">
@@ -931,19 +1015,20 @@
   <aside class="inspector" id="inspector">
     <div class="inspector-head">
       <div class="inspector-tabs">
-        <button class="inspector-tab active" id="tabBrainBtn" type="button">大脑状态</button>
-        <button class="inspector-tab" id="tabSandboxBtn" type="button">沙箱文件</button>
+        <button class="inspector-tab active" id="tabBrainBtn" type="button">意识流</button>
+        <button class="inspector-tab" id="tabMemoryBtn" type="button">海马体</button>
+        <button class="inspector-tab" id="tabSandboxBtn" type="button">沙箱</button>
         <button class="inspector-tab" id="tabJobsBtn" type="button">任务 <span class="unread-badge tabular hidden" id="pendingJobBadge">0</span></button>
       </div>
     </div>
 
-    <!-- Tab 1: Brain -->
+    <!-- Tab 1: Mind Stream & Amygdala -->
     <div class="inspector-body" id="tabBrainPanel">
       <section class="card">
         <div class="card-head">
           <div class="card-title">
             <span class="status-dot on" id="cardMoodDot"></span>
-            <span>杏仁核 · 情绪状态</span>
+            <span>杏仁核 · 情绪体征</span>
           </div>
           <span class="pill-sage">活跃</span>
         </div>
@@ -970,13 +1055,30 @@
         </div>
       </section>
 
-      <section style="display:flex;flex-direction:column;gap:10px;">
-        <div class="section-label" style="padding:0 2px;">
-          <span style="font-size:13px;font-weight:600;color:var(--ink);">海马体记忆</span>
-          <span class="tabular" id="memStats">0 条</span>
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">此刻惦记的好奇心</span>
+          <span class="pill-muted tabular" id="curiosityCount">0/3</span>
         </div>
-        <div class="mem-list" id="memoryList"></div>
+        <div class="mem-list" id="curiosityList"></div>
       </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">内心独白时间线</span>
+          <span class="pill-muted tabular">最近 5 条</span>
+        </div>
+        <div class="thought-timeline" id="thoughtTimeline"></div>
+      </section>
+    </div>
+
+    <!-- Tab 2: Hippocampus Memories -->
+    <div class="inspector-body hidden" id="tabMemoryPanel">
+      <div class="card-head">
+        <span style="font-size:13.5px;font-weight:600;">海马体记忆</span>
+        <span class="pill-muted tabular" id="memStats">0 条</span>
+      </div>
+      <div class="mem-list" id="memoryList"></div>
     </div>
 
     <!-- Tab 2: Sandbox -->
@@ -1000,6 +1102,21 @@
       <div class="file-list" id="jobList"></div>
     </div>
   </aside>
+</div>
+
+<div class="modal-backdrop hidden" id="personaModal">
+  <div class="modal" style="max-width:560px;" role="dialog" aria-modal="true" aria-label="人格档案编辑">
+    <div class="card-head">
+      <span style="font-size:15px;font-weight:600;">人格档案 (data/persona.md)</span>
+      <button class="icon-btn" id="btnClosePersona" type="button">关闭</button>
+    </div>
+    <div class="modal-hint">每轮思考自动热读取，保存后立刻生效无需重启。</div>
+    <textarea class="persona-textarea" id="personaTextarea" placeholder="编辑氢仔的人格设定..."></textarea>
+    <div class="btn-grid">
+      <button class="sec-btn" id="btnReloadPersona" type="button">重新读取</button>
+      <button class="pri-btn" id="btnSavePersona" type="button">保存并立即生效</button>
+    </div>
+  </div>
 </div>
 
 <div class="modal-backdrop hidden" id="settingsModal">
@@ -1070,6 +1187,13 @@ function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function formatLocalTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso).slice(11, 16);
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
 async function loadSettings() {
@@ -1225,7 +1349,7 @@ function renderSessions() {
     } else if (s.last_at) {
       const t = document.createElement("span");
       t.className = "session-time tabular";
-      t.textContent = s.last_at.slice(11, 16);
+      t.textContent = formatLocalTime(s.last_at);
       top.appendChild(t);
     }
 
@@ -1259,7 +1383,7 @@ async function loadMessages() {
   const rows = await api(url);
   $("messageList").innerHTML = "";
   for (const r of rows) {
-    const ts = r.created_at ? r.created_at.slice(11, 16) : "";
+    const ts = formatLocalTime(r.created_at);
     appendMessage(r.role === "assistant" ? "assistant" : "user", r.content, ts);
   }
   renderEmptyIfNeeded();
@@ -1296,6 +1420,61 @@ async function loadStatus() {
 
   const mems = data.memories;
   $("memStats").textContent = `${mems.total} 条（残影 ${mems.minimal}）`;
+
+  const stream = data.mind_stream || {};
+  $("elapsedHint").textContent = stream.elapsed_hint || "";
+
+  const curiosities = stream.curiosities || [];
+  $("curiosityCount").textContent = `${curiosities.length}/3`;
+  const cbox = $("curiosityList");
+  cbox.innerHTML = "";
+  if (!curiosities.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-mini";
+    empty.textContent = "暂无惦记的好奇心，聊几句后会长出来";
+    cbox.appendChild(empty);
+  } else {
+    for (const c of curiosities) {
+      const row = document.createElement("div");
+      row.className = "curiosity-item";
+      const txt = document.createElement("span");
+      txt.textContent = c;
+      const ask = document.createElement("button");
+      ask.className = "curiosity-ask";
+      ask.type = "button";
+      ask.textContent = "聊聊这个";
+      ask.onclick = () => {
+        $("composerInput").value = `聊聊你惦记的这个：${c}`;
+        $("composerInput").focus();
+      };
+      row.appendChild(txt);
+      row.appendChild(ask);
+      cbox.appendChild(row);
+    }
+  }
+
+  const thoughts = stream.thoughts || [];
+  const tbox = $("thoughtTimeline");
+  tbox.innerHTML = "";
+  if (!thoughts.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-mini";
+    empty.textContent = "尚无内心独白记录";
+    tbox.appendChild(empty);
+  } else {
+    for (const t of [...thoughts].reverse()) {
+      const node = document.createElement("div");
+      node.className = "thought-node";
+      const tm = document.createElement("span");
+      tm.className = "thought-time tabular";
+      tm.textContent = formatLocalTime(t.at);
+      const tx = document.createElement("span");
+      tx.textContent = t.text;
+      node.appendChild(tm);
+      node.appendChild(tx);
+      tbox.appendChild(node);
+    }
+  }
   const mbox = $("memoryList");
   mbox.innerHTML = "";
   if (!mems.items.length) {
@@ -1469,9 +1648,11 @@ async function loadJobs() {
 
 function switchTab(tab) {
   $("tabBrainBtn").classList.toggle("active", tab === "brain");
+  $("tabMemoryBtn").classList.toggle("active", tab === "memory");
   $("tabSandboxBtn").classList.toggle("active", tab === "sandbox");
   $("tabJobsBtn").classList.toggle("active", tab === "jobs");
   $("tabBrainPanel").classList.toggle("hidden", tab !== "brain");
+  $("tabMemoryPanel").classList.toggle("hidden", tab !== "memory");
   $("tabSandboxPanel").classList.toggle("hidden", tab !== "sandbox");
   $("tabJobsPanel").classList.toggle("hidden", tab !== "jobs");
 }
@@ -1480,10 +1661,13 @@ async function uploadFiles(fileList) {
   if (!fileList || !fileList.length) return;
   for (const file of fileList) {
     setToast(`正在上传 ${file.name}...`);
-    const resp = await fetch(`/sandbox/upload?path=${encodeURIComponent(file.name)}`, {
-      method: "POST",
-      body: file,
-    });
+    const resp = await fetch(
+      `/sandbox/upload?path=${encodeURIComponent(file.name)}&channel=${encodeURIComponent(state.channel)}&session_id=${encodeURIComponent(state.sessionId)}`,
+      {
+        method: "POST",
+        body: file,
+      },
+    );
     if (!resp.ok) {
       setToast(`上传失败：${file.name}`);
       return;
@@ -1569,7 +1753,7 @@ function connectWS() {
     const key = scopedKey(item.channel, item.session_id);
     const cur = scopedKey(state.channel, state.sessionId);
     if (key === cur) {
-      const ts = item.created_at ? item.created_at.slice(11, 16) : "";
+      const ts = formatLocalTime(item.created_at);
       appendMessage("assistant", item.content, ts, Boolean(item.is_proactive));
     } else {
       state.unread[key] = (state.unread[key] || 0) + 1;
@@ -1596,6 +1780,7 @@ $("moodPillBtn").onclick = () => {
   switchTab("brain");
 };
 $("tabBrainBtn").onclick = () => switchTab("brain");
+$("tabMemoryBtn").onclick = () => switchTab("memory");
 $("tabSandboxBtn").onclick = () => switchTab("sandbox");
 $("tabJobsBtn").onclick = () => switchTab("jobs");
 $("modeChatBtn").onclick = () => setMode("message");
@@ -1673,7 +1858,57 @@ $("btnClearKey").onclick = async () => {
   }
 };
 
-Promise.all([loadSessions(), loadMessages(), loadStatus(), loadSandboxFiles(), loadJobs(), loadSettings()]).catch(() => {});
+async function loadAutostart() {
+  try {
+    const res = await api("/desktop/autostart");
+    const el = $("autostartToggle");
+    el.checked = Boolean(res.enabled);
+    el.disabled = !res.supported;
+  } catch {}
+}
+
+$("autostartToggle").onchange = async (e) => {
+  const enabled = Boolean(e.target.checked);
+  try {
+    const res = await api("/desktop/autostart", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    });
+    e.target.checked = Boolean(res.enabled);
+    setToast(res.enabled ? "已开启 Windows 开机后台自启" : "已关闭开机后台自启");
+  } catch (err) {
+    e.target.checked = !enabled;
+    setToast(`设置开机自启失败：${err.message}`);
+  }
+};
+
+async function openPersonaModal() {
+  try {
+    const res = await api("/persona");
+    $("personaTextarea").value = res.content || "";
+  } catch {}
+  $("personaModal").classList.remove("hidden");
+}
+
+$("btnOpenPersona").onclick = openPersonaModal;
+$("btnClosePersona").onclick = () => $("personaModal").classList.add("hidden");
+$("btnReloadPersona").onclick = openPersonaModal;
+$("btnSavePersona").onclick = async () => {
+  try {
+    await api("/persona", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: $("personaTextarea").value }),
+    });
+    $("personaModal").classList.add("hidden");
+    setToast("人格档案已保存，下一轮对话立即生效");
+  } catch (err) {
+    setToast(`保存人格档案失败：${err.message}`);
+  }
+};
+
+Promise.all([loadSessions(), loadMessages(), loadStatus(), loadSandboxFiles(), loadJobs(), loadSettings(), loadAutostart()]).catch(() => {});
 connectWS();
 setInterval(() => Promise.all([loadStatus(), loadSandboxFiles(), loadJobs()]).catch(() => {}), 8000);
 </script>

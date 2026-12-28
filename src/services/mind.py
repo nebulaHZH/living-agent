@@ -7,16 +7,18 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 import itertools
 import logging
+import random
 from typing import Any
 
 from sqlalchemy.engine import Engine
 from sqlmodel import Session
 
 from src.agent.llm import LLMClient, ToolSpec
+from src.agent.persona import MindStreamStore, PersonaStore
 from src.domain.amygdala import _utc_now
 from src.domain.event import EventPriority, IncomingEvent
-from src.services.living import LivingAgentService
-from src.storage.repositories import MessageRepository
+from src.services.living import LivingAgentService, _default_mind_stream_store
+from src.storage.repositories import AmygdalaRepository, MessageRepository
 
 logger = logging.getLogger(__name__)
 
@@ -42,9 +44,17 @@ class MindLoop:
         *,
         debounce_seconds: float = 2.0,
         idle_think_minutes: float = 15.0,
-        heartbeat_interval_seconds: float = 60.0,
+        heartbeat_interval_seconds: float = 15.0,
         sleep_hour: int = 3,
+        history_limit: int = 12,
+        archive_min_overflow: int = 6,
+        proactive_cooldown_hours: float = 0.5,
+        enable_spontaneous: bool = True,
+        daily_wander_budget: int = 12,
+        rng: random.Random | None = None,
         external_tools: list[ToolSpec] | None = None,
+        persona_store: PersonaStore | None = None,
+        mind_stream_store: MindStreamStore | None = None,
     ) -> None:
         self.engine = engine
         self.llm_factory = llm_factory
@@ -52,16 +62,32 @@ class MindLoop:
         self.idle_think_minutes = idle_think_minutes
         self.heartbeat_interval_seconds = heartbeat_interval_seconds
         self.sleep_hour = sleep_hour
+        self.history_limit = max(1, int(history_limit))
+        self.archive_min_overflow = max(1, int(archive_min_overflow))
+        self.proactive_cooldown_hours = max(0.0, float(proactive_cooldown_hours))
+        self.enable_spontaneous = bool(enable_spontaneous)
+        self.daily_wander_budget = max(0, int(daily_wander_budget))
+        self._rng = rng or random.Random()
         self.external_tools = list(external_tools or [])
+        self.persona_store = persona_store
+        self.mind_stream_store = mind_stream_store
 
         self.dirty = False
         self.last_active_at: datetime | None = None
+        self.last_active_target: tuple[str, str] = ("web", "default")
         self.last_sleep_date: str = ""
         self.next_check_at: datetime | None = None
+        self.wander_impulse: float = 0.0
+        self.wander_threshold: float = self._rng.uniform(55.0, 120.0)
+        self.wander_date: str = ""
+        self.wander_count_today: int = 0
+        self._last_heartbeat_at: datetime | None = None
 
         self._seq = itertools.count()
         self._queue: asyncio.PriorityQueue[tuple[int, int, IncomingEvent]] | None = None
         self._lock: asyncio.Lock | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._pending_archives: set[str] = set()
         self._debounce_buf: dict[tuple[str, str], tuple[IncomingEvent, asyncio.TimerHandle]] = {}
         self._subscribers: dict[asyncio.Queue[dict[str, Any]], asyncio.AbstractEventLoop] = {}
         self._tasks: list[asyncio.Task[None]] = []
@@ -94,6 +120,30 @@ class MindLoop:
     def _enqueue(self, event: IncomingEvent) -> None:
         queue, _ = self._ensure_loop_primitives()
         queue.put_nowait((int(event.priority), next(self._seq), event))
+
+    def _schedule_archive(self, channel: str, session_id: str) -> bool:
+        """在不阻塞当前回复的前提下，向后台队列异步投递会话滑窗归档事件。"""
+        scoped = f"{channel}:{session_id}"
+        if scoped in self._pending_archives:
+            return False
+        ev = IncomingEvent(
+            channel=channel,
+            session_id=session_id,
+            content="短期工作记忆超窗，后台归档至海马体。",
+            kind="archive_context",
+            source="system",
+            priority=EventPriority.IDLE,
+        )
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            self._pending_archives.add(scoped)
+            try:
+                loop.call_soon_threadsafe(self._enqueue, ev)
+                return True
+            except RuntimeError:
+                self._pending_archives.discard(scoped)
+                return False
+        return False
 
     def _flush_debounced(self, key: tuple[str, str]) -> None:
         entry = self._debounce_buf.pop(key, None)
@@ -161,14 +211,16 @@ class MindLoop:
 
         if self.next_check_at is not None and current_time >= self.next_check_at:
             self.next_check_at = None
+            target_ch, target_sid = self.last_active_target
             self._enqueue(
                 IncomingEvent(
-                    channel="web",
-                    session_id="default",
-                    content="前瞻唤醒时间到达，检查是否需要跟进或整理。",
+                    channel=target_ch,
+                    session_id=target_sid,
+                    content="前瞻唤醒时间到达，检查是否需要跟进、提醒或整理。",
                     kind="internal_think",
                     source="system",
                     priority=EventPriority.IDLE,
+                    metadata={"urgent": True},
                     created_at=current_time,
                 )
             )
@@ -179,10 +231,12 @@ class MindLoop:
             idle_minutes = (current_time - self.last_active_at).total_seconds() / 60.0
             if idle_minutes >= self.idle_think_minutes:
                 self.dirty = False
+                self._last_heartbeat_at = current_time
+                target_ch, target_sid = self.last_active_target
                 self._enqueue(
                     IncomingEvent(
-                        channel="web",
-                        session_id="default",
+                        channel=target_ch,
+                        session_id=target_sid,
                         content="空闲内省：整理新信息并决定是否需要主动联系。",
                         kind="internal_think",
                         source="system",
@@ -191,8 +245,65 @@ class MindLoop:
                     )
                 )
                 scheduled.append("idle_think")
+                return scheduled
+
+        # 白天清醒时段（08:00–23:00）的仿生心理冲动累积：非固定周期、自然起念
+        prev_hb = self._last_heartbeat_at
+        self._last_heartbeat_at = current_time
+        if (
+            self.enable_spontaneous
+            and self.daily_wander_budget > 0
+            and prev_hb is not None
+            and 8 <= local_time.hour < 23
+        ):
+            if self.wander_date != today:
+                self.wander_date = today
+                self.wander_count_today = 0
+                self.wander_impulse = 0.0
+                return scheduled
+            if self.wander_count_today < self.daily_wander_budget:
+                delta_min = max(0.0, (current_time - prev_hb).total_seconds() / 60.0)
+                if delta_min > 0.0:
+                    arousal, curiosity_count = self._read_drive_signals()
+                    rate = 0.6 + 0.35 * curiosity_count + 0.8 * arousal
+                    self.wander_impulse += delta_min * rate
+                    if self.wander_impulse >= self.wander_threshold:
+                        self.wander_impulse = 0.0
+                        self.wander_threshold = self._rng.uniform(55.0, 120.0)
+                        self.wander_count_today += 1
+                        target_ch, target_sid = self.last_active_target
+                        self._enqueue(
+                            IncomingEvent(
+                                channel=target_ch,
+                                session_id=target_sid,
+                                content=(
+                                    "独处自由漫游：顺着最近的内心独白、好奇心清单或记忆随便琢磨点什么；"
+                                    "完全不必为了说话而发消息（大多数时候可以静默思考、翻记忆或在沙箱做点小实验，"
+                                    "设 should_send=false）；只有真正想到好点子或很想聊的事时，才设 should_send=true 找对方聊。"
+                                ),
+                                kind="spontaneous_think",
+                                source="system",
+                                priority=EventPriority.IDLE,
+                                created_at=current_time,
+                            )
+                        )
+                        scheduled.append("spontaneous_think")
 
         return scheduled
+
+    def _read_drive_signals(self) -> tuple[float, int]:
+        """零 LLM 成本读取当前唤醒度与好奇心条数，驱动自然起念速率。"""
+        arousal = 0.3
+        curiosity_count = 0
+        try:
+            with Session(self.engine) as session:
+                state = AmygdalaRepository(session).get_or_create_emotion_state()
+                arousal = float(state.arousal)
+                stream_store = self.mind_stream_store or _default_mind_stream_store(session)
+                curiosity_count = len(stream_store.load().get("curiosities") or [])
+        except Exception:
+            pass
+        return arousal, curiosity_count
 
     def process_one(self, event: IncomingEvent, now: datetime | None = None) -> dict[str, Any]:
         """串行处理单条已通过初筛的事件（同步方法，供 worker 与测试共用）。"""
@@ -203,18 +314,64 @@ class MindLoop:
                 session,
                 self.llm_factory(),
                 external_tools=self.external_tools,
+                persona_store=self.persona_store,
+                mind_stream_store=self.mind_stream_store,
             )
 
+            if event.kind == "archive_context":
+                try:
+                    return service.archive_session_overflow(
+                        event.scoped_session_id,
+                        keep_recent=self.history_limit,
+                        min_overflow=1,
+                        now=current_time,
+                    )
+                finally:
+                    self._pending_archives.discard(event.scoped_session_id)
+
+            think_now = now if now is not None else datetime.now().astimezone()
             if event.kind == "sleep_consolidate":
-                think_res = service.think(trigger_event=event, now=current_time, urgent=urgent)
+                archived_res = service.archive_all_overflow(
+                    keep_recent=self.history_limit,
+                    min_overflow=1,
+                    now=current_time,
+                )
+                think_res = service.think(
+                    trigger_event=event,
+                    now=think_now,
+                    urgent=urgent,
+                    history_limit=self.history_limit,
+                )
                 cons_res = service.consolidate_memories(now=current_time)
                 self.dirty = False
                 self._broadcast_outbox(think_res.get("sent_outbox"))
-                return {**think_res, "consolidated": cons_res}
+                return {**think_res, "archived": archived_res, "consolidated": cons_res}
 
-            result = service.think(trigger_event=event, now=current_time, urgent=urgent)
+            result = service.think(
+                trigger_event=event,
+                now=think_now,
+                urgent=urgent,
+                min_cooldown_hours=self.proactive_cooldown_hours,
+                history_limit=self.history_limit,
+            )
             if event.kind == "internal_think":
+                archived_res = service.archive_all_overflow(
+                    keep_recent=self.history_limit,
+                    min_overflow=1,
+                    now=current_time,
+                )
+                result["archived"] = archived_res
                 self.dirty = False
+            elif event.source == "external" and event.kind in {"message", "event"}:
+                self.dirty = True
+                self.last_active_at = current_time
+                self.wander_impulse = 0.0
+                if event.channel != "sandbox":
+                    self.last_active_target = (event.channel, event.session_id)
+                if event.kind == "message":
+                    total = service.messages.count_messages(event.scoped_session_id)
+                    if total >= self.history_limit + self.archive_min_overflow:
+                        self._schedule_archive(event.channel, event.session_id)
             next_mins = result.get("next_check_minutes")
             if isinstance(next_mins, (int, float)) and next_mins > 0:
                 self.next_check_at = current_time + timedelta(minutes=float(next_mins))
@@ -256,6 +413,7 @@ class MindLoop:
 
     async def start(self) -> None:
         self._stop = False
+        self._loop = asyncio.get_running_loop()
         self._ensure_loop_primitives()
         if not self._tasks:
             self._tasks = [

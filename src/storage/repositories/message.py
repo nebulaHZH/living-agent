@@ -97,3 +97,36 @@ class MessageRepository:
         if session_id is not None:
             stmt = stmt.where(Message.session_id == session_id)
         return int(self.session.exec(stmt).one())
+
+    def list_overflow(self, session_id: str, *, keep_recent: int = 12) -> list[Message]:
+        """按时间正序返回某会话超出最近 keep_recent 条的溢出旧消息。"""
+        keep = max(0, int(keep_recent))
+        stmt = (
+            select(Message)
+            .where(Message.session_id == session_id)
+            .order_by(Message.id.asc())  # type: ignore[union-attr]
+        )
+        rows = list(self.session.exec(stmt).all())
+        if keep == 0:
+            return rows
+        if len(rows) <= keep:
+            return []
+        return rows[:-keep]
+
+    def delete_by_ids(self, ids: list[int]) -> int:
+        """按主键列表批量删除旧工作记忆消息。"""
+        clean_ids = [int(i) for i in ids if i is not None]
+        if not clean_ids:
+            return 0
+        stmt = select(Message).where(Message.id.in_(clean_ids))  # type: ignore[union-attr]
+        rows = list(self.session.exec(stmt).all())
+        if not rows:
+            return 0
+        try:
+            for row in rows:
+                self.session.delete(row)
+            self.session.commit()
+            return len(rows)
+        except Exception:
+            self.session.rollback()
+            raise

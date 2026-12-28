@@ -12,7 +12,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 from sqlmodel import Session
 
-from src.agent.llm import ToolDispatcher, ToolSpec, _parse_json_object
+from src.agent.llm import ToolDispatcher, ToolSpec, _parse_decision, _parse_json_object
 from src.domain.event import EventPriority, IncomingEvent
 from src.interfaces.api import create_app
 from src.services.living import LivingAgentService
@@ -317,6 +317,112 @@ class TestAutonomousMind(unittest.TestCase):
         prompt = self.llm.think_calls[-1]
         matches = [m for m in prompt if m["role"] == "user" and "唯一的一句话" in m["content"]]
         self.assertEqual(len(matches), 1)
+
+    def test_parse_decision_fallback_for_plain_text(self) -> None:
+        self.assertEqual(_parse_decision(""), {})
+        self.assertEqual(
+            _parse_decision('{"thought": "ok", "should_send": false}'),
+            {"thought": "ok", "should_send": False},
+        )
+        self.assertEqual(
+            _parse_decision("好的，以后我就叫氢仔啦！"),
+            {"thought": "", "should_send": True, "reply_message": "好的，以后我就叫氢仔啦！"},
+        )
+
+    def test_target_normalization_prevents_duplicate_prefix_and_false_cooldown(self) -> None:
+        # 在夜间静默时段（01:00 UTC）验证：即使模型把 target_channel/target_session_id 误填为带冒号的格式，
+        # 也应规范化回原会话并作为直接回复正常发出，不生成 web:default:default 且不被静默门控拦截。
+        t_night = datetime(2026, 3, 2, 1, 0, tzinfo=timezone.utc)
+        with Session(self.engine) as session:
+            service = LivingAgentService(session, self.llm)
+
+            # 场景 1：模型把 target_channel 误填为 "web:default"，target_session_id 留空
+            self.llm.next_decision = {
+                "thought": "回复",
+                "should_send": True,
+                "target_channel": "web:default",
+                "target_session_id": "",
+                "reply_message": "第一句正常回复",
+            }
+            r1 = service.think(
+                trigger_event=IncomingEvent("web", "default", "你好", created_at=t_night),
+                now=t_night,
+            )
+            self.assertEqual(r1["blocked_reason"], "")
+            assert r1["sent_outbox"] is not None
+            self.assertEqual(r1["sent_outbox"]["channel"], "web")
+            self.assertEqual(r1["sent_outbox"]["session_id"], "default")
+            self.assertFalse(r1["sent_outbox"]["is_proactive"])
+
+            # 场景 2：模型把 target_session_id 误填为 "web:default"
+            self.llm.next_decision = {
+                "thought": "继续回复",
+                "should_send": True,
+                "target_channel": "web",
+                "target_session_id": "web:default",
+                "reply_message": "第二句正常回复",
+            }
+            r2 = service.think(
+                trigger_event=IncomingEvent("web", "default", "叫你氢仔可以吗", created_at=t_night + timedelta(minutes=1)),
+                now=t_night + timedelta(minutes=1),
+            )
+            self.assertEqual(r2["blocked_reason"], "")
+            assert r2["sent_outbox"] is not None
+            self.assertEqual(r2["sent_outbox"]["channel"], "web")
+            self.assertEqual(r2["sent_outbox"]["session_id"], "default")
+            self.assertFalse(r2["sent_outbox"]["is_proactive"])
+
+            sessions = MessageRepository(session).list_sessions()
+            self.assertEqual([s["scoped_session_id"] for s in sessions], ["web:default"])
+
+    def test_run_serial_marks_dirty_and_schedules_idle_think_to_active_session(self) -> None:
+        t0 = datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc)
+        loop = MindLoop(self.engine, lambda: self.llm, idle_think_minutes=10.0)
+        asyncio.run(loop.run_serial(IncomingEvent("web", "room-1", "同步聊天消息", created_at=t0), now=t0))
+        self.assertTrue(loop.dirty)
+        self.assertEqual(loop.last_active_target, ("web", "room-1"))
+
+        scheduled = loop.heartbeat_tick(t0 + timedelta(minutes=12))
+        self.assertEqual(scheduled, ["idle_think"])
+        assert loop._queue is not None
+        _, _, queued_ev = loop._queue.get_nowait()
+        self.assertEqual(queued_ev.channel, "web")
+        self.assertEqual(queued_ev.session_id, "room-1")
+
+    def test_spontaneous_wander_impulse_respects_curiosity_night_and_budget(self) -> None:
+        import random
+        from src.agent.persona import MindStreamStore
+
+        stream = MindStreamStore(self.root_stream if hasattr(self, "root_stream") else self.db_path.parent / "ms.json")
+        stream.record(
+            thought="刚读完论文",
+            curiosities=["问题1", "问题2", "问题3"],
+            now=datetime(2026, 3, 2, 9, 0, tzinfo=timezone.utc),
+        )
+        loop = MindLoop(
+            self.engine,
+            lambda: self.llm,
+            daily_wander_budget=2,
+            rng=random.Random(42),
+            mind_stream_store=stream,
+        )
+
+        # 夜间（23:30）不累积也不触发
+        t_night = datetime(2026, 3, 2, 23, 30, tzinfo=timezone.utc)
+        self.assertEqual(loop.heartbeat_tick(t_night), [])
+        self.assertEqual(loop.heartbeat_tick(t_night + timedelta(hours=2)), [])
+        self.assertEqual(loop.wander_impulse, 0.0)
+
+        # 白天（10:00 起）建立基线，经过 80 分钟有 3 个好奇心应自然触发 1 次 spontaneous_think
+        t_day = datetime(2026, 3, 3, 10, 0, tzinfo=timezone.utc)
+        self.assertEqual(loop.heartbeat_tick(t_day), [])
+        self.assertEqual(loop.heartbeat_tick(t_day + timedelta(minutes=80)), ["spontaneous_think"])
+        self.assertEqual(loop.wander_count_today, 1)
+
+        # 再过 120 分钟触发第 2 次，达到每日预算上限 2 次后不再触发第 3 次
+        self.assertEqual(loop.heartbeat_tick(t_day + timedelta(minutes=200)), ["spontaneous_think"])
+        self.assertEqual(loop.wander_count_today, 2)
+        self.assertEqual(loop.heartbeat_tick(t_day + timedelta(minutes=400)), [])
 
 
 if __name__ == "__main__":
