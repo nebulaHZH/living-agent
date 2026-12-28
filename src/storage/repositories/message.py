@@ -1,0 +1,99 @@
+"""`messages` 表数据访问层。"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import func
+from sqlmodel import Session, select
+
+from src.domain.amygdala import _utc_now
+from src.domain.message import Message
+
+
+class MessageRepository:
+    """封装短期对话流水 `messages` 表的持久化操作。"""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def add_message(
+        self,
+        *,
+        session_id: str,
+        role: str,
+        content: str,
+        now: datetime | None = None,
+    ) -> Message:
+        """写入一条对话消息并返回刷新后的实体。"""
+        msg = Message(
+            session_id=session_id,
+            role=role,
+            content=content,
+            created_at=_utc_now(now).isoformat(),
+        )
+        try:
+            self.session.add(msg)
+            self.session.commit()
+            self.session.refresh(msg)
+            return msg
+        except Exception:
+            self.session.rollback()
+            raise
+
+    def list_recent(self, session_id: str = "default", *, limit: int = 16) -> list[Message]:
+        """按时间正序返回指定会话最近 limit 条消息。"""
+        if limit <= 0:
+            return []
+        stmt = (
+            select(Message)
+            .where(Message.session_id == session_id)
+            .order_by(Message.id.desc())  # type: ignore[union-attr]
+            .limit(limit)
+        )
+        rows = list(self.session.exec(stmt).all())
+        rows.reverse()
+        return rows
+
+    def latest_message(self, session_id: str | None = None, *, role: str | None = None) -> Message | None:
+        """返回最新一条消息（可选按 session_id 与 role 过滤）。"""
+        stmt = select(Message)
+        if session_id is not None:
+            stmt = stmt.where(Message.session_id == session_id)
+        if role is not None:
+            stmt = stmt.where(Message.role == role)
+        stmt = stmt.order_by(Message.id.desc()).limit(1)  # type: ignore[union-attr]
+        return self.session.exec(stmt).first()
+
+    def list_sessions(self) -> list[dict[str, Any]]:
+        """按最近活跃倒序返回所有会话概要。"""
+        stmt = select(Message).order_by(Message.id.desc())  # type: ignore[union-attr]
+        seen: set[str] = set()
+        sessions: list[dict[str, Any]] = []
+        for msg in self.session.exec(stmt).all():
+            if msg.session_id in seen:
+                continue
+            seen.add(msg.session_id)
+            if ":" in msg.session_id:
+                channel, sid = msg.session_id.split(":", 1)
+            else:
+                channel, sid = "web", msg.session_id
+            sessions.append(
+                {
+                    "scoped_session_id": msg.session_id,
+                    "channel": channel,
+                    "session_id": sid,
+                    "last_role": msg.role,
+                    "last_content": msg.content,
+                    "last_at": msg.created_at,
+                }
+            )
+        return sessions
+
+    def count_messages(self, session_id: str | None = None) -> int:
+        """统计消息总数（可选按 session_id 过滤）。"""
+        stmt = select(func.count()).select_from(Message)
+        if session_id is not None:
+            stmt = stmt.where(Message.session_id == session_id)
+        return int(self.session.exec(stmt).one())

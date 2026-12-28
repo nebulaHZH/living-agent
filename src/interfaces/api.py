@@ -1,0 +1,363 @@
+"""FastAPI 薄层入口：Web 对话台、会话历史、沙箱文件收发、/inbox、/think、/consolidate、/outbox、/ws 与 /status。"""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+import os
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse
+from pydantic import BaseModel, Field
+from sqlalchemy.engine import Engine
+from sqlmodel import Session
+
+from src.agent.llm import LLMClient, LLMConfigStore, OpenAILLMClient, ToolSpec
+from src.agent.sandbox import DockerSandbox
+from src.domain.event import EventPriority, IncomingEvent
+from src.services.living import LivingAgentService, _outbox_dict
+from src.services.mind import MindLoop, should_wake_for_event
+from src.services.watcher import SandboxWatcher
+from src.services.worker import WorkerManager
+from src.storage.db import get_engine, init_db
+from src.storage.repositories import MessageRepository, OutboxRepository
+
+_STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
+
+
+class ConsolidateRequest(BaseModel):
+    retention_threshold: float = 0.4
+    min_chars: int = 20
+
+
+class RejectJobRequest(BaseModel):
+    reason: str = ""
+
+
+class SettingsRequest(BaseModel):
+    api_key: str | None = None
+    base_url: str | None = None
+    model: str | None = None
+    embedding_api_key: str | None = None
+    embedding_base_url: str | None = None
+    embedding_model: str | None = None
+    clear_api_key: bool = False
+    clear_embedding_api_key: bool = False
+
+
+class InboxRequest(BaseModel):
+    channel: str = "web"
+    session_id: str = "default"
+    content: str = Field(min_length=1)
+    sender: str = ""
+    kind: str = "message"
+    source: str = "external"
+    priority: int = int(EventPriority.NORMAL)
+    tags: list[str] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    wait: bool = False
+
+
+def create_app(
+    engine: Engine | None = None,
+    llm: LLMClient | None = None,
+    *,
+    enable_background: bool = False,
+    external_tools: list[ToolSpec] | None = None,
+    sandbox: DockerSandbox | None = None,
+    worker_manager: WorkerManager | None = None,
+    settings_path: Path | None = None,
+) -> FastAPI:
+    """构建 FastAPI 应用；LLM 惰性初始化以便 /、/status、/settings、/jobs 和 /outbox 无需 API Key。"""
+    target_engine = engine or get_engine()
+    init_db(target_engine)
+    cached_llm = llm
+    config_store = LLMConfigStore(settings_path) if settings_path is not None else LLMConfigStore()
+
+    def _get_llm() -> LLMClient:
+        nonlocal cached_llm
+        if cached_llm is None:
+            cfg = config_store.load()
+            if not cfg["api_key"]:
+                raise ValueError("missing_api_key")
+            cached_llm = OpenAILLMClient(
+                api_key=cfg["api_key"],
+                base_url=cfg["base_url"],
+                model=cfg["model"],
+                embedding_api_key=cfg["embedding_api_key"],
+                embedding_base_url=cfg["embedding_base_url"],
+                embedding_model=cfg["embedding_model"],
+            )
+        return cached_llm
+
+    sandbox_enabled = os.getenv("ENABLE_SANDBOX", "1").strip().lower() not in {"0", "false", "no"}
+    active_sandbox: DockerSandbox | None = sandbox
+    if active_sandbox is None and external_tools is None and sandbox_enabled:
+        active_sandbox = DockerSandbox.from_env()
+
+    mind_holder: list[MindLoop] = []
+
+    async def _on_worker_event(ev: IncomingEvent) -> Any:
+        if mind_holder:
+            return await mind_holder[0].submit(ev)
+        return None
+
+    workers = worker_manager or WorkerManager.from_env(target_engine, _on_worker_event)
+
+    if external_tools is not None:
+        tools = list(external_tools)
+    else:
+        tools = (active_sandbox.build_tools() if active_sandbox is not None else []) + workers.build_tools()
+
+    mind = MindLoop(target_engine, _get_llm, external_tools=tools)
+    mind_holder.append(mind)
+    watcher: SandboxWatcher | None = None
+    if active_sandbox is not None:
+        watcher = SandboxWatcher(active_sandbox.root_dir, mind.submit)
+        active_sandbox.on_agent_write = watcher.mark_self_written
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if enable_background:
+            await mind.start()
+            if watcher is not None:
+                await watcher.start()
+        try:
+            yield
+        finally:
+            await workers.stop()
+            if enable_background:
+                if watcher is not None:
+                    await watcher.stop()
+                await mind.stop()
+
+    app = FastAPI(title="living-agent", version="0.1.0", lifespan=lifespan)
+    app.state.mind = mind
+    app.state.watcher = watcher
+    app.state.workers = workers
+
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> HTMLResponse:
+        return HTMLResponse(_STATIC_INDEX.read_text(encoding="utf-8"))
+
+    @app.get("/sessions")
+    def list_sessions() -> list[dict[str, Any]]:
+        with Session(target_engine) as session:
+            sessions = MessageRepository(session).list_sessions()
+        if not any(s["scoped_session_id"] == "web:default" for s in sessions):
+            sessions.insert(
+                0,
+                {
+                    "scoped_session_id": "web:default",
+                    "channel": "web",
+                    "session_id": "default",
+                    "last_role": "",
+                    "last_content": "",
+                    "last_at": "",
+                },
+            )
+        return sessions
+
+    @app.get("/messages")
+    def list_messages(
+        channel: str = "web",
+        session_id: str = "default",
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> list[dict[str, Any]]:
+        scoped = f"{channel}:{session_id}"
+        with Session(target_engine) as session:
+            rows = MessageRepository(session).list_recent(scoped, limit=limit)
+            return [
+                {"id": r.id, "role": r.role, "content": r.content, "created_at": r.created_at}
+                for r in rows
+            ]
+
+    @app.get("/sandbox/files")
+    def list_sandbox_files() -> list[dict[str, Any]]:
+        if active_sandbox is None:
+            return []
+        return active_sandbox.list_all_files()
+
+    @app.post("/sandbox/upload")
+    async def upload_sandbox_file(path: str, request: Request) -> dict[str, Any]:
+        if active_sandbox is None:
+            raise HTTPException(status_code=503, detail="sandbox_disabled")
+        data = await request.body()
+        try:
+            return active_sandbox.write_bytes(path, data)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/sandbox/download")
+    def download_sandbox_file(path: str) -> FileResponse:
+        if active_sandbox is None:
+            raise HTTPException(status_code=503, detail="sandbox_disabled")
+        try:
+            target = active_sandbox._resolve(path)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="file_not_found")
+        return FileResponse(path=str(target), filename=target.name)
+
+    @app.get("/settings")
+    def get_settings() -> dict[str, Any]:
+        return config_store.public_view()
+
+    @app.post("/settings")
+    def save_settings(body: SettingsRequest) -> dict[str, Any]:
+        nonlocal cached_llm
+        view = config_store.save(
+            api_key=body.api_key,
+            base_url=body.base_url,
+            model=body.model,
+            embedding_api_key=body.embedding_api_key,
+            embedding_base_url=body.embedding_base_url,
+            embedding_model=body.embedding_model,
+            clear_api_key=body.clear_api_key,
+            clear_embedding_api_key=body.clear_embedding_api_key,
+        )
+        # 仅在非外部注入 llm 时重置缓存，使新配置立即生效
+        if llm is None:
+            cached_llm = None
+        return view
+
+    @app.post("/consolidate")
+    def consolidate(body: ConsolidateRequest | None = None) -> dict[str, Any]:
+        params = body or ConsolidateRequest()
+        try:
+            active_llm = _get_llm()
+        except ValueError as exc:
+            raise HTTPException(status_code=503, detail="尚未配置 API Key，请先在「模型设置」中配置") from exc
+        with Session(target_engine) as session:
+            service = LivingAgentService(session, active_llm)
+            return service.consolidate_memories(
+                retention_threshold=params.retention_threshold,
+                min_chars=params.min_chars,
+            )
+
+    @app.post("/inbox")
+    async def inbox(body: InboxRequest) -> dict[str, Any]:
+        incoming = IncomingEvent(
+            channel=body.channel,
+            session_id=body.session_id,
+            content=body.content,
+            sender=body.sender,
+            kind=body.kind,
+            source=body.source,
+            priority=body.priority,
+            tags=body.tags,
+            metadata=body.metadata,
+        )
+        if body.wait:
+            wake, reason = should_wake_for_event(incoming)
+            if not wake:
+                if incoming.kind == "message" and not incoming.metadata.get("is_spam"):
+                    with Session(target_engine) as session:
+                        MessageRepository(session).add_message(
+                            session_id=incoming.scoped_session_id,
+                            role="user",
+                            content=incoming.content,
+                            now=incoming.created_at,
+                        )
+                return {"accepted": False, "reason": reason}
+            try:
+                result = await mind.run_serial(incoming)
+            except ValueError as exc:
+                if str(exc) == "missing_api_key":
+                    raise HTTPException(
+                        status_code=503,
+                        detail="尚未配置 API Key，请点击左下角「模型设置」完成配置",
+                    ) from exc
+                raise
+            return {"accepted": True, "result": result}
+        return await mind.submit(incoming)
+
+    @app.post("/think")
+    async def think() -> dict[str, Any]:
+        try:
+            return await mind.run_serial(
+                IncomingEvent(
+                    channel="web",
+                    session_id="default",
+                    content="手动触发内省。",
+                    kind="internal_think",
+                    source="system",
+                    priority=EventPriority.IDLE,
+                )
+            )
+        except ValueError as exc:
+            if str(exc) == "missing_api_key":
+                raise HTTPException(
+                    status_code=503,
+                    detail="尚未配置 API Key，请点击左下角「模型设置」完成配置",
+                ) from exc
+            raise
+
+    @app.get("/outbox")
+    def list_outbox(channel: str | None = None, session_id: str | None = None) -> list[dict[str, Any]]:
+        with Session(target_engine) as session:
+            rows = OutboxRepository(session).list_pending(channel=channel, session_id=session_id)
+            return [_outbox_dict(r) for r in rows]
+
+    @app.post("/outbox/{msg_id}/ack")
+    def ack_outbox(msg_id: int) -> dict[str, Any]:
+        with Session(target_engine) as session:
+            row = OutboxRepository(session).mark_delivered(msg_id)
+            if row is None:
+                raise HTTPException(status_code=404, detail="outbox_message_not_found")
+            return _outbox_dict(row)
+
+    @app.websocket("/ws")
+    async def websocket_outbox(ws: WebSocket) -> None:
+        await ws.accept()
+        with Session(target_engine) as session:
+            pending = [_outbox_dict(r) for r in OutboxRepository(session).list_pending()]
+        for item in pending:
+            await ws.send_json(item)
+
+        queue = mind.subscribe_outbox()
+        try:
+            while True:
+                item = await queue.get()
+                await ws.send_json(item)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            mind.unsubscribe_outbox(queue)
+
+    @app.get("/jobs")
+    def list_jobs(limit: int = Query(default=20, ge=1, le=100), status: str | None = None) -> list[dict[str, Any]]:
+        return workers.list_jobs(limit=limit, status=status)
+
+    @app.post("/jobs/{job_id}/approve")
+    async def approve_job(job_id: int) -> dict[str, Any]:
+        try:
+            return await workers.approve_job(job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/jobs/{job_id}/reject")
+    async def reject_job(job_id: int, body: RejectJobRequest | None = None) -> dict[str, Any]:
+        reason = body.reason if body is not None else ""
+        try:
+            return await workers.reject_job(job_id, reason=reason)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/status")
+    def status() -> dict[str, Any]:
+        with Session(target_engine) as session:
+            service = LivingAgentService(session, cached_llm)  # type: ignore[arg-type]
+            return service.get_status()
+
+    return app
+
+
+app = create_app(enable_background=True)

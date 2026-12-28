@@ -1,0 +1,29 @@
+"""外部 CLI Worker 委派任务领域模型（claude / codex）。"""
+
+from __future__ import annotations
+
+from sqlmodel import Field, SQLModel
+
+from src.domain.amygdala import _utc_now_iso
+
+
+class WorkerJob(SQLModel, table=True):
+    """持久化异步委派任务与审批状态。"""
+
+    __tablename__ = "worker_jobs"
+
+    id: int | None = Field(default=None, primary_key=True)
+    agent: str = Field(index=True, description="目标执行器：claude / codex")
+    cwd: str = Field(description="允许白名单内的工作目录绝对路径")
+    prompt: str = Field(description="委派给子 Agent 的任务描述")
+    status: str = Field(
+        default="pending_approval",
+        index=True,
+        description="pending_approval / running / succeeded / failed / rejected",
+    )
+    exit_code: int | None = Field(default=None, description="子进程退出码")
+    output_summary: str = Field(default="", description="截断后的执行输出摘要")
+    error: str = Field(default="", description="错误或拒绝原因")
+    created_at: str = Field(default_factory=_utc_now_iso, description="创建时间（ISO）")
+    started_at: str = Field(default="", description="开始执行时间（ISO）")
+    finished_at: str = Field(default="", description="结束时间（ISO）")

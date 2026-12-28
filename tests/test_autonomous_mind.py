@@ -1,0 +1,323 @@
+"""Offline tests for multi-channel Inbox, debounce, heartbeat, think(), proactive gate, Outbox, and WS."""
+
+from __future__ import annotations
+
+import asyncio
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+from sqlmodel import Session
+
+from src.agent.llm import ToolDispatcher, ToolSpec, _parse_json_object
+from src.domain.event import EventPriority, IncomingEvent
+from src.interfaces.api import create_app
+from src.services.living import LivingAgentService
+from src.services.mind import MindLoop, should_wake_for_event
+from src.storage.db import create_db_engine, init_db
+from src.storage.repositories import MessageRepository
+
+
+class FakeMindLLM:
+    def __init__(self) -> None:
+        self.think_calls: list[list[dict[str, Any]]] = []
+        self.scripted_tools: list[tuple[str, dict[str, Any]]] = []
+        self.next_decision: dict[str, Any] = {"thought": "思考中", "should_send": False}
+        self.compress_calls = 0
+
+    def embed(self, text: str) -> list[float]:
+        cat = 1.0 if any(k in text for k in ("猫", "Alice")) else 0.0
+        mail = 1.0 if any(k in text for k in ("邮件", "合同", "账单")) else 0.0
+        return [cat, mail, 0.2]
+
+    def think(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[ToolSpec] | None = None,
+        tool_dispatcher: ToolDispatcher | None = None,
+        *,
+        max_steps: int = 5,
+        temperature: float | None = None,
+    ) -> dict[str, Any]:
+        self.think_calls.append(messages)
+        if tool_dispatcher is not None and self.scripted_tools:
+            for name, args in self.scripted_tools[:max_steps]:
+                tool_dispatcher(name, args)
+            self.scripted_tools.clear()
+        return dict(self.next_decision)
+
+    def compress(self, topic: str, summary: str, target_max_chars: int) -> str:
+        self.compress_calls += 1
+        return "极简残影"
+
+
+class TestAutonomousMind(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self._tmpdir.name) / "mind.db"
+        self.engine = create_db_engine(f"sqlite:///{self.db_path}")
+        init_db(self.engine)
+        self.llm = FakeMindLLM()
+
+    def tearDown(self) -> None:
+        self.engine.dispose()
+        self._tmpdir.cleanup()
+
+    def test_channel_prefilter(self) -> None:
+        # 垃圾邮件、未 @ 群聊、自激事件均不唤醒
+        self.assertFalse(should_wake_for_event(IncomingEvent("email", "e1", "广告", metadata={"is_spam": True}))[0])
+        self.assertFalse(
+            should_wake_for_event(IncomingEvent("qq_group", "g1", "早安", metadata={"is_group": True}))[0]
+        )
+        self.assertFalse(should_wake_for_event(IncomingEvent("web", "s1", "文件变动", source="self"))[0])
+        # 私聊和被 @ 群聊正常唤醒
+        self.assertTrue(should_wake_for_event(IncomingEvent("wechat", "alice", "在吗"))[0])
+        self.assertTrue(
+            should_wake_for_event(
+                IncomingEvent("qq_group", "g1", "@我 帮看下", metadata={"is_group": True, "mentioned": True})
+            )[0]
+        )
+
+    def test_debounce_merges_rapid_messages_and_skips_noise(self) -> None:
+        async def _run() -> None:
+            loop = MindLoop(self.engine, lambda: self.llm, debounce_seconds=0.05)
+            # 未 @ 群聊：仅落流水，0 LLM 调用
+            dropped = await loop.submit(
+                IncomingEvent("qq_group", "g1", "群友闲聊", metadata={"is_group": True})
+            )
+            self.assertFalse(dropped["accepted"])
+            self.assertEqual(len(self.llm.think_calls), 0)
+            with Session(self.engine) as session:
+                self.assertEqual(len(MessageRepository(session).list_recent("qq_group:g1")), 1)
+
+            # 微信连发 2 条：防抖合并成 1 次 think 调用
+            await loop.submit(IncomingEvent("wechat", "alice", "第一句"))
+            await loop.submit(IncomingEvent("wechat", "alice", "第二句"))
+            await asyncio.sleep(0.08)
+            res = await loop.drain_one()
+            self.assertEqual(len(self.llm.think_calls), 1)
+            last_user = self.llm.think_calls[0][-1]["content"]
+            self.assertIn("第一句\n第二句", last_user)
+            self.assertIn("emotion", res)
+
+        asyncio.run(_run())
+
+    def test_cross_channel_memory_external_tool_and_proactive_gate(self) -> None:
+        tool_runs: list[str] = []
+        ext_tool = ToolSpec(
+            name="search_web",
+            description="mock 外部工具",
+            parameters={"type": "object", "properties": {"q": {"type": "string"}}},
+            handler=lambda q: (tool_runs.append(q) or {"hit": q}),
+        )
+        t_day = datetime(2026, 3, 1, 9, 0, tzinfo=timezone.utc)
+        t_night = datetime(2026, 3, 1, 23, 30, tzinfo=timezone.utc)
+
+        with Session(self.engine) as session:
+            service = LivingAgentService(session, self.llm, external_tools=[ext_tool])
+
+            # 1) 微信对话触发外部工具并保存一条跨渠道全局记忆
+            self.llm.scripted_tools = [
+                ("search_web", {"q": "橘猫护理"}),
+                (
+                    "save_memory",
+                    {
+                        "topic": "Alice的橘猫",
+                        "summary": "2026-03-01 Alice 在微信提到家里橘猫叫土豆。",
+                        "tags": ["Alice", "猫"],
+                    },
+                ),
+            ]
+            self.llm.next_decision = {
+                "thought": "记住橘猫（不应自动入库）",
+                "should_send": True,
+                "reply_message": "记住土豆啦",
+            }
+            ev_wechat = IncomingEvent(
+                channel="wechat",
+                session_id="alice",
+                sender="Alice",
+                content="我猫叫土豆",
+                created_at=t_day,
+            )
+            r1 = service.think(trigger_event=ev_wechat, now=t_day)
+            self.assertEqual(tool_runs, ["橘猫护理"])
+            self.assertIsNotNone(r1["sent_outbox"])
+            self.assertFalse(r1["sent_outbox"]["is_proactive"])
+            self.assertEqual(service.hippocampus.list_memories()[0].topic, "Alice的橘猫")
+
+            # 2) 收到邮箱重要合同 -> 跨渠道主动发微信通知（短期 messages 隔离，海马体全局共享）
+            self.llm.next_decision = {
+                "thought": "重要邮件，主动在微信告知主人",
+                "should_send": True,
+                "target_channel": "wechat",
+                "target_session_id": "owner",
+                "reply_message": "你收到一封重要合同邮件",
+            }
+            ev_email = IncomingEvent(
+                channel="email",
+                session_id="thread_1",
+                sender="boss@example.com",
+                content="重要合同请查收",
+                kind="event",
+                created_at=t_day,
+            )
+            r2 = service.think(trigger_event=ev_email, now=t_day)
+            self.assertIsNotNone(r2["sent_outbox"])
+            self.assertTrue(r2["sent_outbox"]["is_proactive"])
+            self.assertEqual(r2["sent_outbox"]["channel"], "wechat")
+            self.assertEqual(r2["sent_outbox"]["session_id"], "owner")
+            # email:thread_1 与 wechat:alice 消息隔离
+            self.assertEqual(len(service.messages.list_recent("email:thread_1")), 0)
+
+            # 3) 勿扰时段（23:30）拦截非紧急主动消息
+            r_quiet = service.think(trigger_event=ev_email, now=t_night)
+            self.assertIsNone(r_quiet["sent_outbox"])
+            self.assertEqual(r_quiet["blocked_reason"], "quiet_hours")
+
+            # 4) 冷却期与连续 2 次未回退避
+            r_cool = service.think(trigger_event=ev_email, now=t_day + timedelta(hours=1))
+            self.assertEqual(r_cool["blocked_reason"], "cooldown")
+
+            r_second = service.think(trigger_event=ev_email, now=t_day + timedelta(hours=5))
+            self.assertIsNotNone(r_second["sent_outbox"])
+
+            r_backoff = service.think(trigger_event=ev_email, now=t_day + timedelta(hours=10))
+            self.assertIsNone(r_backoff["sent_outbox"])
+            self.assertEqual(r_backoff["blocked_reason"], "unanswered_backoff")
+
+            # 5) 用户回复后重置未回退避（显式传入自定义 now 与 outbox 时钟基准对齐）
+            service.messages.add_message(
+                session_id="wechat:owner",
+                role="user",
+                content="收到啦谢谢",
+                now=t_day + timedelta(hours=10, minutes=1),
+            )
+            r_reset = service.think(trigger_event=ev_email, now=t_day + timedelta(hours=10, minutes=5))
+            self.assertIsNotNone(r_reset["sent_outbox"])
+
+    def test_heartbeat_dirty_prospective_and_sleep_consolidate(self) -> None:
+        t0 = datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc)
+        loop = MindLoop(self.engine, lambda: self.llm, idle_think_minutes=15.0, sleep_hour=3)
+
+        # 无脏数据：0 调度
+        self.assertEqual(loop.heartbeat_tick(t0), [])
+
+        # 有脏数据但未满空闲时长：0 调度
+        loop.dirty = True
+        loop.last_active_at = t0
+        self.assertEqual(loop.heartbeat_tick(t0 + timedelta(minutes=10)), [])
+
+        # 满空闲时长：调度 idle_think
+        self.assertEqual(loop.heartbeat_tick(t0 + timedelta(minutes=20)), ["idle_think"])
+        self.llm.next_decision = {"thought": "整理完成", "should_send": False, "next_check_minutes": 30}
+        res = loop.process_one(
+            IncomingEvent("web", "default", "空闲内省", kind="internal_think", source="system", priority=EventPriority.IDLE),
+            now=t0 + timedelta(minutes=20),
+        )
+        self.assertFalse(loop.dirty)
+        self.assertIsNotNone(loop.next_check_at)
+        self.assertEqual(res["next_check_minutes"], 30)
+
+        # 前瞻唤醒到达
+        self.assertEqual(loop.heartbeat_tick(t0 + timedelta(minutes=55)), ["prospective_think"])
+
+        # 每日睡眠整理（同一天只触发一次）
+        t_sleep = datetime(2026, 3, 3, 3, 5, tzinfo=timezone.utc)
+        self.assertEqual(loop.heartbeat_tick(t_sleep), ["sleep_consolidate"])
+        self.assertEqual(loop.heartbeat_tick(t_sleep + timedelta(minutes=10)), [])
+
+    def test_http_inbox_think_outbox_ack_and_websocket(self) -> None:
+        app = create_app(engine=self.engine, llm=self.llm, enable_background=False)
+        client = TestClient(app)
+
+        self.llm.next_decision = {
+            "thought": "直接回复",
+            "should_send": True,
+            "reply_message": "你好，我在呢",
+        }
+        with client.websocket_connect("/ws") as ws:
+            resp = client.post(
+                "/inbox",
+                json={
+                    "channel": "wechat",
+                    "session_id": "alice",
+                    "sender": "Alice",
+                    "content": "在吗",
+                    "wait": True,
+                },
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertTrue(resp.json()["accepted"])
+            pushed = ws.receive_json()
+            self.assertEqual(pushed["channel"], "wechat")
+            self.assertEqual(pushed["content"], "你好，我在呢")
+
+        pending = client.get("/outbox", params={"channel": "wechat"}).json()
+        self.assertEqual(len(pending), 1)
+        msg_id = pending[0]["id"]
+
+        ack = client.post(f"/outbox/{msg_id}/ack")
+        self.assertEqual(ack.status_code, 200)
+        self.assertTrue(ack.json()["delivered"])
+        self.assertEqual(client.get("/outbox").json(), [])
+
+        self.llm.next_decision = {"thought": "idle", "should_send": False}
+        think_resp = client.post("/think")
+        self.assertEqual(think_resp.status_code, 200)
+        self.assertEqual(client.get("/status").json()["pending_outbox_count"], 0)
+
+    def test_parse_json_object_extracts_from_prose(self) -> None:
+        raw = '好的，决策如下：{"thought": "ok", "should_send": true} 以上。'
+        self.assertEqual(_parse_json_object(raw), {"thought": "ok", "should_send": True})
+
+    def test_heartbeat_dedupes_idle_think_and_worker_survives_exception(self) -> None:
+        t0 = datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc)
+        loop = MindLoop(self.engine, lambda: self.llm, idle_think_minutes=15.0, sleep_hour=3)
+        loop.dirty = True
+        loop.last_active_at = t0
+        self.assertEqual(loop.heartbeat_tick(t0 + timedelta(minutes=20)), ["idle_think"])
+        # 入队后 dirty 已清，后续心跳不再重复塞 idle_think
+        self.assertEqual(loop.heartbeat_tick(t0 + timedelta(minutes=21)), [])
+
+        # worker 遇到单次异常不应退出，应继续消费后续事件
+        class FlakyLLM(FakeMindLLM):
+            def __init__(self) -> None:
+                super().__init__()
+                self.calls = 0
+
+            def think(self, messages, tools=None, tool_dispatcher=None, *, max_steps=5, temperature=None):
+                self.calls += 1
+                if self.calls == 1:
+                    raise RuntimeError("transient LLM outage")
+                return {"thought": "recovered", "should_send": False}
+
+        flaky = FlakyLLM()
+
+        async def _run() -> None:
+            wloop = MindLoop(self.engine, lambda: flaky, debounce_seconds=0.0)
+            await wloop.start()
+            try:
+                with self.assertLogs("src.services.mind", level="ERROR"):
+                    await wloop.submit(IncomingEvent("web", "s1", "boom"))
+                    await wloop.submit(IncomingEvent("web", "s1", "after boom"))
+                    await asyncio.wait_for(wloop._queue.join(), timeout=2.0)  # type: ignore[union-attr]
+            finally:
+                await wloop.stop()
+
+        asyncio.run(_run())
+        self.assertEqual(flaky.calls, 2)
+
+    def test_process_one_does_not_duplicate_user_message_in_prompt(self) -> None:
+        loop = MindLoop(self.engine, lambda: self.llm, debounce_seconds=0.0)
+        loop.process_one(IncomingEvent("wechat", "alice", "唯一的一句话"))
+        prompt = self.llm.think_calls[-1]
+        matches = [m for m in prompt if m["role"] == "user" and "唯一的一句话" in m["content"]]
+        self.assertEqual(len(matches), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

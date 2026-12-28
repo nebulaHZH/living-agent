@@ -1,0 +1,74 @@
+"""SQLite-first database engine, schema initialization, and session helper."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Generator
+from pathlib import Path
+
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+from sqlalchemy.engine.url import make_url
+from sqlmodel import Session, SQLModel, create_engine
+
+DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "amygdala.db"
+
+_engine: Engine | None = None
+
+
+def get_database_url() -> str:
+    """Return DATABASE_URL from environment, defaulting to local SQLite file."""
+    return os.getenv("DATABASE_URL", "").strip() or f"sqlite:///{DEFAULT_DB_PATH}"
+
+
+def create_db_engine(database_url: str | None = None) -> Engine:
+    """Create a SQLAlchemy Engine, ensuring parent dirs exist for file-backed SQLite."""
+    url = (database_url or get_database_url()).strip()
+    parsed = make_url(url)
+    connect_args: dict[str, object] = {}
+
+    file_backed_sqlite = False
+    if parsed.drivername.startswith("sqlite"):
+        connect_args["check_same_thread"] = False
+        if parsed.database and parsed.database != ":memory:":
+            Path(parsed.database).parent.mkdir(parents=True, exist_ok=True)
+            file_backed_sqlite = True
+
+    engine = create_engine(url, connect_args=connect_args, pool_pre_ping=True, echo=False)
+    if parsed.drivername.startswith("sqlite"):
+        @event.listens_for(engine, "connect")
+        def _set_sqlite_pragmas(dbapi_conn: object, _record: object) -> None:
+            cursor = dbapi_conn.cursor()  # type: ignore[attr-defined]
+            cursor.execute("PRAGMA busy_timeout=5000")
+            if file_backed_sqlite:
+                cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.close()
+
+    return engine
+
+
+def get_engine() -> Engine:
+    """Return cached default SQLAlchemy Engine."""
+    global _engine
+    if _engine is None:
+        _engine = create_db_engine()
+    return _engine
+
+
+def init_db(engine: Engine | None = None) -> Engine:
+    """Register domain tables and create all SQLModel metadata tables."""
+    import src.domain.amygdala  # noqa: F401
+    import src.domain.hippocampus  # noqa: F401
+    import src.domain.message  # noqa: F401
+    import src.domain.outbox  # noqa: F401
+    import src.domain.worker  # noqa: F401
+
+    target_engine = engine or get_engine()
+    SQLModel.metadata.create_all(target_engine)
+    return target_engine
+
+
+def get_session(engine: Engine | None = None) -> Generator[Session, None, None]:
+    """Yield a managed SQLModel Session."""
+    with Session(engine or get_engine()) as session:
+        yield session

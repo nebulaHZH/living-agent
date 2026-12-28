@@ -1,0 +1,12 @@
+[project]
+name = "living-agent"
+version = "0.1.0"
+description = "A minimal living-agent prototype centered on an amygdala emotion state engine."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "openai>=1.50.0",
+    "sqlmodel>=0.0.22",
+    "uvicorn[standard]>=0.32.0",
+]
