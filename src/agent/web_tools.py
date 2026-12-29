@@ -176,25 +176,21 @@ def parse_bing_rss(raw_xml: str, max_results: int) -> list[dict[str, str]]:
     return results
 
 
-def parse_bing_results(raw_html: str, max_results: int) -> list[dict[str, str]]:
-    blocks = re.findall(r'<li[^>]*class="[^"]*b_algo[^"]*"[^>]*>(.*?)</li>', raw_html, flags=re.IGNORECASE | re.DOTALL)
-    results: list[dict[str, str]] = []
-    for block in blocks:
-        m_link = re.search(r'<h2[^>]*>.*?<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', block, flags=re.IGNORECASE | re.DOTALL)
-        if not m_link:
-            continue
-        url = html.unescape(m_link.group(1)).strip()
-        title = _strip_tags(m_link.group(2))
-        m_snip = re.search(r"<p[^>]*>(.*?)</p>", block, flags=re.IGNORECASE | re.DOTALL)
-        snippet = _strip_tags(m_snip.group(1)) if m_snip else ""
-        if title and url.startswith(("http://", "https://")):
-            results.append({"title": title, "url": url, "snippet": snippet})
-            if len(results) >= max_results:
-                break
-    return results
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """每次 HTTP 重定向都重新校验目标 URL，阻断 302 跳转内网/本机的 SSRF。"""
+
+    max_redirections = 5
+
+    def __init__(self, *, resolve_dns: bool = True) -> None:
+        super().__init__()
+        self._resolve_dns = resolve_dns
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        validate_public_url(newurl, resolve_dns=self._resolve_dns)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _default_fetch(url: str, timeout: int) -> tuple[str, str]:
+def _default_fetch(url: str, timeout: int, *, resolve_dns: bool = True) -> tuple[str, str]:
     req = urllib.request.Request(
         url,
         headers={
@@ -203,7 +199,8 @@ def _default_fetch(url: str, timeout: int) -> tuple[str, str]:
             "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    opener = urllib.request.build_opener(_SafeRedirectHandler(resolve_dns=resolve_dns))
+    with opener.open(req, timeout=timeout) as resp:
         content_type = resp.headers.get("Content-Type", "")
         raw = resp.read(_MAX_DOWNLOAD_BYTES)
         charset = resp.headers.get_content_charset() or "utf-8"
@@ -221,7 +218,7 @@ class WebTools:
         timeout_seconds: int = 15,
         resolve_dns: bool = True,
     ) -> None:
-        self._fetcher = fetcher or _default_fetch
+        self._fetcher = fetcher or (lambda url, timeout: _default_fetch(url, timeout, resolve_dns=resolve_dns))
         self.timeout_seconds = timeout_seconds
         self.resolve_dns = resolve_dns
 

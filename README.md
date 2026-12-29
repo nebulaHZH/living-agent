@@ -19,6 +19,7 @@
 - **脑嘴拆分与多气泡表达**：脑（`think()`）负责工具调用、记忆更新与意图决策（可选单独配置 `brain_model`）；嘴（`speak()`）负责纯文本自然口语生成，支持按空行拆成 1~3 条气泡延迟连发。
 - **人格热加载与内心独白**：`data/persona.md` 每轮热读取，界面可直接编辑；右侧面板实时展示内心独白时间线与此刻惦记的好奇心。
 - **本地项目只读 + Git Worktree 隔离改代码**：页面设置白名单项目目录后，Agent 可直接只读查看代码与 Git 状态；改代码时自动在独立 `agent/job-<id>` 分支与 `.living-agent-worktrees/` 中派发 `claude` / `codex` 隔离执行，不碰宿主工作区，改完后在任务面板由人工一键「批准合并」或「丢弃清理」。
+- **联网查资料与联网沙箱**：内置纯标准库 `web_search`（Bing RSS + DuckDuckGo 降级）与 `web_fetch`（提取网页正文，含初始 URL 与重定向跳数 SSRF 校验）；Docker 沙箱默认启用 `bridge` 联网以便自主查文档与跑脚本（如需严格断网隔离，可设 `SANDBOX_NETWORK=none`）。
 - **桌面端常驻与系统通知**：内置 macOS / Windows 桌面端（`src.interfaces.desktop`），支持 WebSocket 实时推送、后台常驻与非前台系统弹窗通知。
 
 ## 目录结构
@@ -28,7 +29,7 @@ living-agent/
 ├── src/
 │   ├── domain/          # 领域与 SQLModel 表模型（EmotionState, Memory, Message, OutboxMessage, WorkerJob, IncomingEvent）
 │   ├── storage/         # SQLite 引擎/WAL/自动幂等迁移（db.py）与 Repository
-│   ├── agent/           # OpenAI 兼容客户端（llm.py）、人格与意识流（persona.py）、Docker 沙箱（sandbox.py）、本地项目只读工具（project_reader.py）
+│   ├── agent/           # OpenAI 兼容客户端（llm.py）、人格与意识流（persona.py）、Docker 沙箱（sandbox.py）、本地项目只读工具（project_reader.py）、联网搜索与抓取（web_tools.py）
 │   ├── services/        # 情绪记忆闭环（living.py）、单一意识流调度（mind.py）、沙箱监听（watcher.py）、Worktree 派活引擎（worker.py）
 │   └── interfaces/      # FastAPI 入口（api.py）、单页对话台（static/index.html）、桌面端常驻 App（desktop.py）
 ├── scripts/             # 20 场景拟人度对比评测脚本（eval_humanlike.py）
@@ -72,6 +73,8 @@ SANDBOX_IMAGE=living-agent-sandbox:data uv run uvicorn src.interfaces.api:app --
 - `DATABASE_URL`（默认 `sqlite:///data/amygdala.db`，启用 WAL 与 `busy_timeout=5000`）
 - `ENABLE_SANDBOX`（默认 `1`；设为 `0` 关闭 Docker 沙箱）
 - `SANDBOX_DIR`（默认 `data/sandbox`）、`SANDBOX_CONTAINER`、`SANDBOX_IMAGE`
+- `SANDBOX_NETWORK`（默认 `bridge` 方便容器直接联网；设为 `none` 可切换为严格断网隔离，模式变更时自动重建容器，`/workspace` 数据保留）
+- `SANDBOX_PROXY`（可选，如 `http://host.docker.internal:12450`，向沙箱容器注入 `HTTP_PROXY`/`HTTPS_PROXY`）
 - `WORKER_ALLOWED_DIRS`（逗号分隔白名单目录，页面未配置时生效）
 
 ## 核心接口

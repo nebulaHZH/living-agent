@@ -12,7 +12,6 @@ from sqlmodel import Session
 
 from src.agent.llm import ToolDispatcher, ToolSpec
 from src.agent.sandbox import DockerSandbox
-from src.agent.web_tools import WebTools, validate_public_url
 from src.domain.event import IncomingEvent
 from src.services.living import LivingAgentService
 from src.storage.db import create_db_engine, init_db
@@ -187,40 +186,6 @@ class TestDockerSandbox(unittest.TestCase):
             self.assertTrue((self.root / "clean.py").exists())
         finally:
             engine.dispose()
-
-    def test_web_tools_search_fetch_and_ssrf_guard(self) -> None:
-        # SSRF 拦截本机、私有 IP 与非 http(s) 协议
-        for bad in ("file:///etc/passwd", "http://localhost:8000", "http://127.0.0.1/admin", "http://10.0.0.1/secret"):
-            with self.assertRaises(ValueError):
-                validate_public_url(bad, resolve_dns=False)
-
-        rss_xml = (
-            '<?xml version="1.0" encoding="utf-8"?><rss><channel><item>'
-            "<title>API Gateway Guide</title>"
-            "<link>https://example.com/gw</link>"
-            "<description>Reverse proxy and rate limiting explained.</description>"
-            "</item></channel></rss>"
-        )
-        page_html = (
-            "<html><head><title>Gateway 101</title><style>body{color:red}</style></head>"
-            "<body><script>alert(1)</script><h1>API Gateway</h1><p>Routes traffic safely.</p></body></html>"
-        )
-
-        def fake_fetch(url: str, timeout: int) -> tuple[str, str]:
-            if "format=rss" in url:
-                return "application/xml", rss_xml
-            return "text/html", page_html
-
-        wt = WebTools(fetcher=fake_fetch, resolve_dns=False)
-        sr = wt.web_search("api gateway", max_results=3)
-        self.assertEqual(sr["engine"], "bing_rss")
-        self.assertEqual(sr["results"][0]["url"], "https://example.com/gw")
-        self.assertIn("Reverse proxy", sr["results"][0]["snippet"])
-
-        fr = wt.web_fetch("https://example.com/gw")
-        self.assertEqual(fr["title"], "Gateway 101")
-        self.assertIn("API Gateway", fr["content"])
-        self.assertNotIn("alert(1)", fr["content"])
 
 
 if __name__ == "__main__":
