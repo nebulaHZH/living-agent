@@ -147,7 +147,7 @@ class TestClosedLoop(unittest.TestCase):
             assert last_temp is not None
             self.assertGreaterEqual(last_temp, 0.5)
             self.assertLessEqual(last_temp, 0.85)
-            self.assertIn("当前情绪：", self.llm.think_calls[-1][-1]["content"])
+            self.assertIn("当前状态倾向：", self.llm.think_calls[-1][-1]["content"])
 
             # 4) 推进 30 天后执行两轮巩固缩短（部署故障记忆 retention 跌破 0.4）
             t_round1 = t0 + timedelta(days=30)

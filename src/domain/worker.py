@@ -19,8 +19,11 @@ class WorkerJob(SQLModel, table=True):
     status: str = Field(
         default="pending_approval",
         index=True,
-        description="pending_approval / running / succeeded / failed / rejected",
+        description="pending_approval / running / succeeded / failed / rejected / merged / discarded",
     )
+    branch_name: str = Field(default="", description="隔离修改所在的 git 分支名")
+    worktree_path: str = Field(default="", description="隔离 git worktree 绝对路径")
+    diff_summary: str = Field(default="", description="分支改动摘要（git diff --stat）")
     exit_code: int | None = Field(default=None, description="子进程退出码")
     output_summary: str = Field(default="", description="截断后的执行输出摘要")
     error: str = Field(default="", description="错误或拒绝原因")

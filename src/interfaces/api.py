@@ -16,6 +16,7 @@ from sqlmodel import Session
 
 from src.agent.llm import LLMClient, LLMConfigStore, OpenAILLMClient, ToolSpec
 from src.agent.persona import MindStreamStore, PersonaStore
+from src.agent.project_reader import ProjectReader
 from src.agent.sandbox import DockerSandbox
 from src.domain.event import EventPriority, IncomingEvent
 from src.interfaces.autostart import get_autostart_status, set_autostart
@@ -50,9 +51,11 @@ class SettingsRequest(BaseModel):
     api_key: str | None = None
     base_url: str | None = None
     model: str | None = None
+    brain_model: str | None = None
     embedding_api_key: str | None = None
     embedding_base_url: str | None = None
     embedding_model: str | None = None
+    allowed_project_dirs: list[str] | None = None
     clear_api_key: bool = False
     clear_embedding_api_key: bool = False
 
@@ -98,6 +101,7 @@ def create_app(
                 api_key=cfg["api_key"],
                 base_url=cfg["base_url"],
                 model=cfg["model"],
+                brain_model=cfg["brain_model"],
                 embedding_api_key=cfg["embedding_api_key"],
                 embedding_base_url=cfg["embedding_base_url"],
                 embedding_model=cfg["embedding_model"],
@@ -116,12 +120,21 @@ def create_app(
             return await mind_holder[0].submit(ev)
         return None
 
-    workers = worker_manager or WorkerManager.from_env(target_engine, _on_worker_event)
+    workers = worker_manager or WorkerManager.from_env(
+        target_engine,
+        _on_worker_event,
+        allowed_dirs_provider=config_store.load_allowed_dirs,
+    )
+    project_reader = ProjectReader(config_store.load_allowed_dirs)
 
     if external_tools is not None:
         tools = list(external_tools)
     else:
-        tools = (active_sandbox.build_tools() if active_sandbox is not None else []) + workers.build_tools()
+        tools = (
+            (active_sandbox.build_tools() if active_sandbox is not None else [])
+            + project_reader.build_tools()
+            + workers.build_tools()
+        )
 
     persona_store = PersonaStore(persona_path) if persona_path is not None else PersonaStore()
     mind_stream_store = MindStreamStore(mind_stream_path) if mind_stream_path is not None else None
@@ -153,6 +166,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        workers.bind_loop(asyncio.get_running_loop())
         if enable_background:
             await mind.start()
             if watcher is not None:
@@ -173,7 +187,10 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
-        return HTMLResponse(_STATIC_INDEX.read_text(encoding="utf-8"))
+        return HTMLResponse(
+            _STATIC_INDEX.read_text(encoding="utf-8"),
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/sessions")
     def list_sessions() -> list[dict[str, Any]]:
@@ -252,9 +269,11 @@ def create_app(
             api_key=body.api_key,
             base_url=body.base_url,
             model=body.model,
+            brain_model=body.brain_model,
             embedding_api_key=body.embedding_api_key,
             embedding_base_url=body.embedding_base_url,
             embedding_model=body.embedding_model,
+            allowed_project_dirs=body.allowed_project_dirs,
             clear_api_key=body.clear_api_key,
             clear_embedding_api_key=body.clear_embedding_api_key,
         )
@@ -386,6 +405,24 @@ def create_app(
         reason = body.reason if body is not None else ""
         try:
             return await workers.reject_job(job_id, reason=reason)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/jobs/{job_id}/merge")
+    async def merge_job(job_id: int) -> dict[str, Any]:
+        try:
+            return await workers.merge_job(job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/jobs/{job_id}/discard")
+    async def discard_job(job_id: int) -> dict[str, Any]:
+        try:
+            return await workers.discard_job(job_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:

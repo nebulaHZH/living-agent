@@ -17,8 +17,8 @@ from src.agent.llm import LLMClient, ToolSpec
 from src.agent.persona import MindStreamStore, PersonaStore
 from src.domain.amygdala import _utc_now
 from src.domain.event import EventPriority, IncomingEvent
-from src.services.living import LivingAgentService, _default_mind_stream_store
-from src.storage.repositories import AmygdalaRepository, MessageRepository
+from src.services.living import LivingAgentService, _default_mind_stream_store, _outbox_dict
+from src.storage.repositories import AmygdalaRepository, MessageRepository, OutboxRepository
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +51,7 @@ class MindLoop:
         proactive_cooldown_hours: float = 0.5,
         enable_spontaneous: bool = True,
         daily_wander_budget: int = 12,
+        bubble_delay_range: tuple[float, float] = (1.5, 3.0),
         rng: random.Random | None = None,
         external_tools: list[ToolSpec] | None = None,
         persona_store: PersonaStore | None = None,
@@ -67,6 +68,7 @@ class MindLoop:
         self.proactive_cooldown_hours = max(0.0, float(proactive_cooldown_hours))
         self.enable_spontaneous = bool(enable_spontaneous)
         self.daily_wander_budget = max(0, int(daily_wander_budget))
+        self.bubble_delay_range = bubble_delay_range
         self._rng = rng or random.Random()
         self.external_tools = list(external_tools or [])
         self.persona_store = persona_store
@@ -91,6 +93,7 @@ class MindLoop:
         self._debounce_buf: dict[tuple[str, str], tuple[IncomingEvent, asyncio.TimerHandle]] = {}
         self._subscribers: dict[asyncio.Queue[dict[str, Any]], asyncio.AbstractEventLoop] = {}
         self._tasks: list[asyncio.Task[None]] = []
+        self._bubble_tasks: set[asyncio.Task[None]] = set()
         self._stop = False
 
     def _ensure_loop_primitives(self) -> tuple[asyncio.PriorityQueue[tuple[int, int, IncomingEvent]], asyncio.Lock]:
@@ -116,6 +119,44 @@ class MindLoop:
                 loop.call_soon_threadsafe(q.put_nowait, item)
             except RuntimeError:
                 self._subscribers.pop(q, None)
+
+    def _schedule_delayed_bubbles(self, items: list[dict[str, Any]]) -> None:
+        """后台分批延迟投递第 2~3 条气泡到 Outbox + WebSocket，不阻塞当前请求。"""
+        if not items:
+            return
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+
+        async def _deliver() -> None:
+            low, high = self.bubble_delay_range
+            for bubble in items:
+                if self._stop:
+                    return
+                delay = self._rng.uniform(low, high) if high > low else max(0.0, low)
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                if self._stop:
+                    return
+                with Session(self.engine) as session:
+                    out = OutboxRepository(session).enqueue(
+                        channel=str(bubble["channel"]),
+                        session_id=str(bubble["session_id"]),
+                        content=str(bubble["content"]),
+                        is_proactive=bool(bubble.get("is_proactive", False)),
+                    )
+                    payload = _outbox_dict(out)
+                self._broadcast_outbox(payload)
+
+        def _spawn() -> None:
+            task = asyncio.create_task(_deliver())
+            self._bubble_tasks.add(task)
+            task.add_done_callback(self._bubble_tasks.discard)
+
+        try:
+            loop.call_soon_threadsafe(_spawn)
+        except RuntimeError:
+            pass
 
     def _enqueue(self, event: IncomingEvent) -> None:
         queue, _ = self._ensure_loop_primitives()
@@ -344,6 +385,7 @@ class MindLoop:
                 cons_res = service.consolidate_memories(now=current_time)
                 self.dirty = False
                 self._broadcast_outbox(think_res.get("sent_outbox"))
+                self._schedule_delayed_bubbles(think_res.get("delayed_bubbles") or [])
                 return {**think_res, "archived": archived_res, "consolidated": cons_res}
 
             result = service.think(
@@ -375,6 +417,7 @@ class MindLoop:
             if isinstance(next_mins, (int, float)) and next_mins > 0:
                 self.next_check_at = current_time + timedelta(minutes=float(next_mins))
             self._broadcast_outbox(result.get("sent_outbox"))
+            self._schedule_delayed_bubbles(result.get("delayed_bubbles") or [])
             return result
 
     async def run_serial(self, event: IncomingEvent, now: datetime | None = None) -> dict[str, Any]:
@@ -425,6 +468,11 @@ class MindLoop:
         for _, handle in self._debounce_buf.values():
             handle.cancel()
         self._debounce_buf.clear()
+        for task in list(self._bubble_tasks):
+            task.cancel()
+        if self._bubble_tasks:
+            await asyncio.gather(*list(self._bubble_tasks), return_exceptions=True)
+        self._bubble_tasks.clear()
         for task in self._tasks:
             task.cancel()
         if self._tasks:

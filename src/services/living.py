@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+import random
+import re
 from typing import Any
 
 from sqlmodel import Session
@@ -35,10 +37,26 @@ def _emotion_snapshot(state: EmotionState) -> dict[str, Any]:
     return {
         "valence": state.valence,
         "arousal": state.arousal,
+        "energy": state.energy,
+        "irritation": state.irritation,
+        "focus": state.focus,
+        "mood_hint": state.mood_hint(),
+        "speech_directive": state.speech_directive(),
+        "suggested_temperature": state.suggested_temperature(),
         "mood_baseline": dict(state.mood_baseline),
         "last_reason": state.last_reason,
         "updated_at": state.updated_at,
     }
+
+
+def _split_bubbles(text: str, max_bubbles: int = 3) -> list[str]:
+    """按空行拆分为 1~max_bubbles 条短消息气泡，超出上限的段落并入最后一条。"""
+    chunks = [part.strip() for part in re.split(r"\n\s*\n+", text.strip()) if part.strip()]
+    if not chunks:
+        return []
+    if len(chunks) <= max_bubbles:
+        return chunks
+    return [*chunks[: max_bubbles - 1], "\n".join(chunks[max_bubbles - 1 :])]
 
 
 def _memory_brief(memory: Memory, now: datetime, similarity: float | None = None) -> dict[str, Any]:
@@ -129,6 +147,7 @@ class LivingAgentService:
         allow_high_risk_tools: bool = True,
         persona_store: PersonaStore | None = None,
         mind_stream_store: MindStreamStore | None = None,
+        rng: random.Random | None = None,
     ) -> None:
         self.amygdala = AmygdalaRepository(session)
         self.hippocampus = HippocampusRepository(session)
@@ -139,6 +158,7 @@ class LivingAgentService:
         self.allow_high_risk_tools = allow_high_risk_tools
         self.persona_store = persona_store or PersonaStore()
         self.mind_stream = mind_stream_store or _default_mind_stream_store(session)
+        self._rng = rng or random.Random()
 
     def _recall_and_apply(
         self,
@@ -352,25 +372,31 @@ class LivingAgentService:
         system_prompt = (
             f"{persona_text}\n\n"
             "---\n"
-            "以下仅是底层记录格式（严禁在聊天正文里提及这些字段、工具名或任何系统词如 watcher/沙箱/唤醒/跨轮）：\n"
-            "按需使用工具后，最后只输出一个严格 JSON 对象：\n"
+            "现在你是【脑（决策阶段）】，只负责调用工具、整理记忆、更新状态和规划说话意图，不直接写完整长台词。\n"
+            "严禁在输出里出现系统术语（watcher/沙箱/唤醒/跨轮）。按需调工具后，只输出严格 JSON：\n"
             "{\n"
             '  "thought": "此刻心里真实的念头（仅自己知道）",\n'
             '  "curiosities": ["此刻心里惦记的 1~3 个问题或点子（不更新可省略）"],\n'
-            '  "emotion_deltas": {"valence": -0.3~0.3, "arousal": -0.3~0.3},\n'
+            '  "emotion_deltas": {"valence": -0.3~0.3, "arousal": -0.3~0.3, "energy": -0.3~0.3, "irritation": -0.3~0.3, "focus": -0.3~0.3},\n'
             '  "reason": "情绪变化原因（可选）",\n'
-            '  "should_send": true 或 false（此刻不想开口说话就填 false，不要在正文里说“我闭嘴等你”）,\n'
+            '  "should_send": true 或 false（不想开口就填 false）,\n'
+            '  "act": "reply | tease | ask | deflect | report | explain | silent | initiate",\n'
+            '  "topic": "接哪句话茬，或想提什么要点",\n'
+            '  "length": "one_liner | short | normal | rant",\n'
+            '  "tone": "一句给嘴的行为指令（如：有点犯懒回一行 / 来劲了连发两句 / 认真把排查结果讲清楚）",\n'
+            '  "facts": "仅当 act 为 report/explain 或刚查过工具结果时填准确要点（绝不漏关键数据），闲聊留空",\n'
+            '  "memory_cue": "可选：一句模糊的熟悉感（如：好像之前提过类似的坑），没必要就 null",\n'
             '  "target_channel": "回复当前对话请留空",\n'
             '  "target_session_id": "回复当前对话请留空",\n'
-            '  "reply_message": "要发给对方的话",\n'
-            '  "next_check_minutes": null 或正数（有约好过会儿叫对方，或想过会儿自己再看一眼时填分钟数）\n'
+            '  "next_check_minutes": null 或正数\n'
             "}"
         )
         display_now = now if (now is not None and now.tzinfo is not None) else datetime.now().astimezone()
         mood_detail = f"（{emotion.last_reason}）" if emotion.last_reason else ""
+        directive = emotion.speech_directive(local_hour=display_now.hour)
         lines = [
             f"现在时间：{display_now.strftime('%Y-%m-%d %H:%M')}" + (f"（{elapsed_hint}）" if elapsed_hint else ""),
-            f"当前情绪：{emotion.mood_hint()}{mood_detail}",
+            f"当前状态倾向：{directive}{mood_detail}",
         ]
         if stream_state["thoughts"]:
             lines.append("刚才心里闪过的念头：")
@@ -441,7 +467,8 @@ class LivingAgentService:
             )
             self.amygdala.save_emotion_state(emotion)
 
-        should_send = bool(decision.get("should_send", False))
+        act = str(decision.get("act") or "reply").strip().lower()
+        should_send = bool(decision.get("should_send", False)) and act != "silent"
         reply_message = str(decision.get("reply_message", "") or "").strip()
         target_channel, target_session_id = _normalize_target(
             decision.get("target_channel"),
@@ -450,9 +477,24 @@ class LivingAgentService:
             session_id,
         )
 
+        # 脑/嘴拆分：脑未直接提供 reply_message 时，由嘴（纯文本、无 JSON、无工具、无数值）生成口语台词
+        speak_fn = getattr(self.llm, "speak", None)
+        if should_send and not reply_message and callable(speak_fn):
+            reply_message = self._speak_reply(
+                speak_fn=speak_fn,
+                persona_text=persona_text,
+                history=history,
+                trigger_event=trigger_event,
+                decision=decision,
+                act=act,
+                temperature=emotion.suggested_temperature(),
+            )
+
+        bubbles = _split_bubbles(reply_message, max_bubbles=3) if reply_message else []
         sent_outbox: dict[str, Any] | None = None
+        delayed_bubbles: list[dict[str, Any]] = []
         blocked_reason = ""
-        if should_send and reply_message:
+        if should_send and bubbles:
             is_direct_reply = (
                 trigger_event is not None
                 and trigger_event.kind == "message"
@@ -475,17 +517,27 @@ class LivingAgentService:
                 out = self.outbox.enqueue(
                     channel=target_channel,
                     session_id=target_session_id,
-                    content=reply_message,
+                    content=bubbles[0],
                     is_proactive=not is_direct_reply,
                     now=current_time,
                 )
+                # 多条短气泡合并记为 1 条 assistant 历史，避免迅速占满短期窗口
                 self.messages.add_message(
                     session_id=f"{target_channel}:{target_session_id}",
                     role="assistant",
-                    content=reply_message,
+                    content="\n".join(bubbles),
                     now=current_time,
                 )
                 sent_outbox = _outbox_dict(out)
+                delayed_bubbles = [
+                    {
+                        "channel": target_channel,
+                        "session_id": target_session_id,
+                        "content": chunk,
+                        "is_proactive": not is_direct_reply,
+                    }
+                    for chunk in bubbles[1:]
+                ]
 
         raw_next = decision.get("next_check_minutes")
         next_check_minutes = float(raw_next) if isinstance(raw_next, (int, float)) and raw_next > 0 else None
@@ -511,10 +563,60 @@ class LivingAgentService:
             "emotion": _emotion_snapshot(emotion),
             "recalled": recalled,
             "should_send": should_send,
+            "act": act,
+            "bubbles": bubbles,
             "sent_outbox": sent_outbox,
+            "delayed_bubbles": delayed_bubbles,
             "blocked_reason": blocked_reason,
             "next_check_minutes": next_check_minutes,
         }
+
+    def _speak_reply(
+        self,
+        *,
+        speak_fn: Any,
+        persona_text: str,
+        history: list[Any],
+        trigger_event: IncomingEvent | None,
+        decision: dict[str, Any],
+        act: str,
+        temperature: float,
+    ) -> str:
+        """嘴阶段：只吃 persona 语料、最近对话和脑意图，输出纯文本口语（可空行拆 1~3 条气泡）。"""
+        is_work_mode = act in {"report", "explain"}
+        length = str(decision.get("length") or ("normal" if is_work_mode else "short")).strip()
+        topic = str(decision.get("topic") or "").strip()
+        tone = str(decision.get("tone") or "").strip()
+        facts = str(decision.get("facts") or "").strip()
+        raw_cue = decision.get("memory_cue")
+        memory_cue = str(raw_cue).strip() if isinstance(raw_cue, str) and raw_cue.strip() else ""
+
+        mouth_system = (
+            f"{persona_text}\n\n"
+            "---\n"
+            "直接输出你要发给对方的话（纯文本，不要 JSON、不要标题、不要解释自己为什么这么说）。\n"
+            "如果来劲想连发两三条短消息，用空行隔开（最多 3 条）。"
+        )
+        intent_lines = [f"怎么回：act={act}，篇幅={length}"]
+        if tone:
+            intent_lines.append(f"状态感觉：{tone}")
+        if topic:
+            intent_lines.append(f"想接的点：{topic}")
+        if facts:
+            intent_lines.append(f"必须准确传达的结果（用口语说，别漏关键细节）：{facts}")
+        elif memory_cue and not is_work_mode and self._rng.random() < 0.4:
+            # 闲聊时按 40% 概率带一点模糊熟悉感，避免每轮都刻意炫耀记性
+            intent_lines.append(f"脑子里飘过的一点模糊熟悉感（不用硬提）：{memory_cue}")
+
+        if trigger_event is not None and trigger_event.content.strip():
+            intent_lines.append(f"对方/当下内容：{trigger_event.content.strip()}")
+
+        mouth_messages: list[dict[str, Any]] = [
+            {"role": "system", "content": mouth_system},
+            *[{"role": m.role, "content": m.content} for m in history[-8:]],
+            {"role": "user", "content": "\n".join(intent_lines)},
+        ]
+        return str(speak_fn(mouth_messages, temperature=temperature) or "").strip()
 
     def archive_session_overflow(
         self,

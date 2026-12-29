@@ -1135,8 +1135,12 @@
       <input class="field" id="cfgBaseUrl" type="text" placeholder="https://api.openai.com/v1" />
     </div>
     <div class="modal-field">
-      <label for="cfgModel">对话模型</label>
+      <label for="cfgModel">对话模型（嘴 · 主模型）</label>
       <input class="field" id="cfgModel" type="text" placeholder="gpt-4o-mini" />
+    </div>
+    <div class="modal-field">
+      <label for="cfgBrainModel">决策模型（脑 · 可选，留空复用主模型）</label>
+      <input class="field" id="cfgBrainModel" type="text" placeholder="留空复用对话模型，可填更快更便宜的小模型" />
     </div>
     <div class="modal-field">
       <label for="cfgEmbedModel">向量模型</label>
@@ -1149,6 +1153,10 @@
     <div class="modal-field">
       <label for="cfgEmbedApiKey">向量 API Key（可选，留空复用对话 API Key）</label>
       <input class="field" id="cfgEmbedApiKey" type="password" placeholder="留空复用对话 API Key" autocomplete="off" />
+    </div>
+    <div class="modal-field">
+      <label for="cfgAllowedDirs">允许访问的本地项目目录（每行一个路径，支持只读查看与 worktree 改代码）</label>
+      <textarea class="field" id="cfgAllowedDirs" rows="3" placeholder="/Users/you/Documents/code/my-project" style="height:auto;padding:8px 10px;resize:vertical;font-family:var(--mono);font-size:12px;"></textarea>
     </div>
     <div class="btn-grid">
       <button class="sec-btn" id="btnClearKey" type="button">清除 Key</button>
@@ -1205,12 +1213,14 @@ async function loadSettings() {
   $("cfgApiKey").placeholder = cfg.has_api_key ? `已保存：${cfg.api_key_masked}（留空保持不变）` : "请输入 API Key";
   $("cfgBaseUrl").value = cfg.base_url || "";
   $("cfgModel").value = cfg.model || "gpt-4o-mini";
+  $("cfgBrainModel").value = cfg.brain_model || "";
   $("cfgEmbedModel").value = cfg.embedding_model || "text-embedding-3-small";
   $("cfgEmbedBaseUrl").value = cfg.embedding_base_url || "";
   $("cfgEmbedApiKey").value = "";
   $("cfgEmbedApiKey").placeholder = cfg.has_embedding_api_key
     ? `已保存：${cfg.embedding_api_key_masked}（留空保持不变）`
     : "留空复用对话 API Key";
+  $("cfgAllowedDirs").value = Array.isArray(cfg.allowed_project_dirs) ? cfg.allowed_project_dirs.join("\n") : "";
   $("settingsKeyStatus").textContent = cfg.has_api_key
     ? `当前已保存密钥（${cfg.api_key_masked}），保存后立即生效无需重启。`
     : "尚未配置 API Key，保存后立即生效无需重启。";
@@ -1554,13 +1564,17 @@ const JOB_STATUS_META = {
   pending_approval: { label: "待审批", cls: "pill-amber" },
   running: { label: "执行中", cls: "pill-amber" },
   succeeded: { label: "已完成", cls: "pill-sage" },
+  merged: { label: "已合并", cls: "pill-sage" },
+  discarded: { label: "已丢弃", cls: "pill-muted" },
   failed: { label: "失败", cls: "pill-red" },
   rejected: { label: "已拒绝", cls: "pill-muted" },
 };
 
 async function loadJobs() {
   const jobs = await api("/jobs?limit=30");
-  const pendingCount = jobs.filter((j) => j.status === "pending_approval").length;
+  const pendingCount = jobs.filter(
+    (j) => j.status === "pending_approval" || (j.status === "succeeded" && j.branch_name)
+  ).length;
   $("jobStats").textContent = `${jobs.length} 个`;
   const badge = $("pendingJobBadge");
   badge.textContent = String(pendingCount);
@@ -1576,9 +1590,12 @@ async function loadJobs() {
     return;
   }
   for (const j of jobs) {
-    const meta = JOB_STATUS_META[j.status] || { label: j.status, cls: "pill-muted" };
+    const waitingMerge = j.status === "succeeded" && Boolean(j.branch_name);
+    const meta = waitingMerge
+      ? { label: "待合并", cls: "pill-amber" }
+      : (JOB_STATUS_META[j.status] || { label: j.status, cls: "pill-muted" });
     const card = document.createElement("div");
-    card.className = "job-card" + (j.status === "pending_approval" ? " pending" : "");
+    card.className = "job-card" + (j.status === "pending_approval" || waitingMerge ? " pending" : "");
 
     const top = document.createElement("div");
     top.className = "card-head";
@@ -1594,7 +1611,7 @@ async function loadJobs() {
 
     const cwdEl = document.createElement("div");
     cwdEl.className = "job-meta";
-    cwdEl.textContent = `目录：${j.cwd}`;
+    cwdEl.textContent = j.branch_name ? `目录：${j.cwd} · 分支：${j.branch_name}` : `目录：${j.cwd}`;
 
     const promptEl = document.createElement("div");
     promptEl.className = "job-prompt";
@@ -1604,11 +1621,46 @@ async function loadJobs() {
     card.appendChild(cwdEl);
     card.appendChild(promptEl);
 
+    if (j.diff_summary) {
+      const diffEl = document.createElement("div");
+      diffEl.className = "job-output";
+      diffEl.textContent = `改动摘要：\n${j.diff_summary}`;
+      card.appendChild(diffEl);
+    }
+
     if (j.output_summary || j.error) {
       const out = document.createElement("div");
       out.className = "job-output";
       out.textContent = j.output_summary || j.error;
       card.appendChild(out);
+    }
+
+    if (waitingMerge) {
+      const actions = document.createElement("div");
+      actions.className = "btn-grid";
+      const mergeBtn = document.createElement("button");
+      mergeBtn.className = "pri-btn";
+      mergeBtn.textContent = "批准合并";
+      mergeBtn.onclick = async () => {
+        try {
+          await api(`/jobs/${j.id}/merge`, { method: "POST" });
+          setToast(`已合并任务 #${j.id} 到当前分支`);
+          await loadJobs();
+        } catch (err) { setToast(`合并失败：${err.message}`); }
+      };
+      const discardBtn = document.createElement("button");
+      discardBtn.className = "sec-btn";
+      discardBtn.textContent = "丢弃清理";
+      discardBtn.onclick = async () => {
+        try {
+          await api(`/jobs/${j.id}/discard`, { method: "POST" });
+          setToast(`已丢弃并清理任务 #${j.id}`);
+          await loadJobs();
+        } catch (err) { setToast(`清理失败：${err.message}`); }
+      };
+      actions.appendChild(mergeBtn);
+      actions.appendChild(discardBtn);
+      card.appendChild(actions);
     }
 
     if (j.status === "pending_approval") {
@@ -1789,7 +1841,15 @@ $("btnMoreOpts").onclick = () => $("composerExtra").classList.toggle("hidden");
 $("btnAttach").onclick = () => $("filePicker").click();
 $("filePicker").onchange = (e) => { uploadFiles(e.target.files); e.target.value = ""; };
 $("btnSend").onclick = sendCurrent;
+let imeComposing = false;
+let lastCompositionEnd = 0;
+$("composerInput").addEventListener("compositionstart", () => { imeComposing = true; });
+$("composerInput").addEventListener("compositionend", () => {
+  imeComposing = false;
+  lastCompositionEnd = Date.now();
+});
 $("composerInput").addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229 || imeComposing || Date.now() - lastCompositionEnd < 200) return;
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     sendCurrent();
@@ -1825,8 +1885,13 @@ $("btnSaveSettings").onclick = async () => {
     const payload = {
       base_url: $("cfgBaseUrl").value.trim(),
       model: $("cfgModel").value.trim(),
+      brain_model: $("cfgBrainModel").value.trim(),
       embedding_base_url: $("cfgEmbedBaseUrl").value.trim(),
       embedding_model: $("cfgEmbedModel").value.trim(),
+      allowed_project_dirs: $("cfgAllowedDirs").value
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean),
     };
     const key = $("cfgApiKey").value.trim();
     if (key) payload.api_key = key;

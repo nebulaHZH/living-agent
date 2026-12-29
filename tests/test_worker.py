@@ -11,6 +11,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from src.agent.project_reader import ProjectReader
 from src.domain.event import IncomingEvent
 from src.interfaces.api import create_app
 from src.services.worker import WorkerManager
@@ -68,7 +69,7 @@ class TestWorkerManager(unittest.TestCase):
             await wm.wait_all()
 
         asyncio.run(_run())
-        self.assertEqual(calls[0][0], ["claude", "-p", "运行单测并总结"])
+        self.assertEqual(calls[0][0], ["claude", "-p", "--permission-mode", "acceptEdits", "运行单测并总结"])
         self.assertEqual(calls[0][1], str(self.allowed.resolve()))
 
         jobs = wm.list_jobs()
@@ -130,6 +131,95 @@ class TestWorkerManager(unittest.TestCase):
         self.assertEqual(r_rej.json()["status"], "rejected")
         self.assertEqual(client.post(f"/jobs/{j_reject['id']}/reject").status_code, 409)
         self.assertEqual(self.events[-1].metadata["status"], "rejected")
+
+    def test_project_reader_allowlist_and_sensitive_guards(self) -> None:
+        (self.allowed / "hello.py").write_text("line1\nline2\nline3\n", encoding="utf-8")
+        (self.allowed / ".env").write_text("SECRET=123\n", encoding="utf-8")
+        (self.outside / "secret.txt").write_text("nope", encoding="utf-8")
+
+        reader = ProjectReader(lambda: [self.allowed])
+        roots = reader.list_files("")
+        self.assertIn(str(self.allowed.resolve()), roots["allowed_dirs"])
+
+        listing = reader.list_files(str(self.allowed))
+        self.assertTrue(any(e["name"] == "hello.py" for e in listing["entries"]))
+
+        content = reader.read_file(str(self.allowed / "hello.py"), start_line=2, end_line=3)
+        self.assertIn("2: line2", content["content"])
+        self.assertNotIn("1: line1", content["content"])
+
+        with self.assertRaisesRegex(ValueError, "path_not_allowed"):
+            reader.read_file(str(self.outside / "secret.txt"))
+        with self.assertRaisesRegex(ValueError, "sensitive_file_blocked"):
+            reader.read_file(str(self.allowed / ".env"))
+
+    def test_worktree_isolation_merge_and_discard_flow(self) -> None:
+        repo = self.allowed / "demo_repo"
+        repo.mkdir()
+        git_env = {"cwd": str(repo), "check": True, "capture_output": True, "text": True}
+        subprocess.run(["git", "init"], **git_env)
+        subprocess.run(["git", "config", "user.name", "tester"], **git_env)
+        subprocess.run(["git", "config", "user.email", "tester@local"], **git_env)
+        (repo / "app.py").write_text("v = 1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "app.py"], **git_env)
+        subprocess.run(["git", "commit", "-m", "init"], **git_env)
+
+        def edit_runner(cmd: list[str], *, cwd=None, **_kwargs):
+            # 在隔离的 worktree 目录中修改 app.py，绝不碰原仓库
+            wt_file = Path(str(cwd)) / "app.py"
+            wt_file.write_text("v = 2\n", encoding="utf-8")
+            return _cp(cmd, rc=0, stdout="已将 v 更新为 2")
+
+        wm = WorkerManager(
+            self.engine,
+            self._on_event,
+            allowed_dirs=[self.allowed],
+            auto_run_worktree=True,
+            runner=edit_runner,
+        )
+
+        # 非 git 目录被拒绝
+        with self.assertRaisesRegex(ValueError, "cwd_not_git_repo"):
+            wm.request_job("claude", str(self.allowed), "修改代码")
+
+        # 1) 派活 -> 隔离 worktree 修改 -> 主工作区未变 -> 人工批准合并 -> 生效并清理
+        job1 = wm.request_job("claude", str(repo), "把 v 改成 2")
+        self.assertEqual(job1["status"], "running")
+        self.assertTrue(job1["branch_name"].startswith("agent/job-"))
+
+        asyncio.run(wm.run_job(job1["id"]))
+        # 合并前原仓库仍为 v = 1
+        self.assertEqual((repo / "app.py").read_text(encoding="utf-8"), "v = 1\n")
+        by_id = {j["id"]: j for j in wm.list_jobs()}
+        self.assertEqual(by_id[job1["id"]]["status"], "succeeded")
+        self.assertIn("app.py", by_id[job1["id"]]["diff_summary"])
+
+        app = create_app(
+            engine=self.engine,
+            llm=None,
+            worker_manager=wm,
+            settings_path=Path(self._tmpdir.name) / "settings.json",
+        )
+        client = TestClient(app)
+
+        # 验证 /settings 热保存 allowed_project_dirs
+        saved_cfg = client.post("/settings", json={"allowed_project_dirs": [str(repo)]}).json()
+        self.assertEqual(saved_cfg["allowed_project_dirs"], [str(repo)])
+
+        # 批准合并后原仓库变为 v = 2，worktree 被清理
+        merged = client.post(f"/jobs/{job1['id']}/merge")
+        self.assertEqual(merged.status_code, 200)
+        self.assertEqual(merged.json()["status"], "merged")
+        self.assertEqual((repo / "app.py").read_text(encoding="utf-8"), "v = 2\n")
+        self.assertFalse(Path(job1["worktree_path"]).exists())
+
+        # 2) 丢弃清理流程：不合并，直接清理 worktree
+        job2 = wm.request_job("claude", str(repo), "试一下别的改动")
+        asyncio.run(wm.run_job(job2["id"]))
+        discarded = client.post(f"/jobs/{job2['id']}/discard")
+        self.assertEqual(discarded.status_code, 200)
+        self.assertEqual(discarded.json()["status"], "discarded")
+        self.assertFalse(Path(job2["worktree_path"]).exists())
 
 
 if __name__ == "__main__":

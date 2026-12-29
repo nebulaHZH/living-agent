@@ -7,6 +7,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import threading
 import time
@@ -122,16 +123,42 @@ class DesktopCompanionApp:
         except Exception:
             pass
 
-    def _on_window_closing(self) -> bool:
-        """点击右上角关闭按钮时最小化到系统托盘常驻，不中断后台大脑。"""
-        if self._quitting.is_set():
-            return True
-        self.hide_to_tray()
-        if self.tray is not None:
+    def _send_notification(self, title: str, message: str) -> None:
+        """发送系统级主动消息通知（macOS 走原生 osascript，Windows 走系统托盘）。"""
+        if sys.platform == "darwin":
             try:
-                self.tray.notify("氢仔已收起至系统托盘，继续在后台运行。", "氢仔 · 后台常驻")
+                subprocess.run(
+                    [
+                        "osascript",
+                        "-e",
+                        "on run argv",
+                        "-e",
+                        'display notification (item 1 of argv) with title (item 2 of argv) sound name "default"',
+                        "-e",
+                        "end run",
+                        "--",
+                        message,
+                        title,
+                    ],
+                    check=False,
+                    capture_output=True,
+                    timeout=5,
+                )
             except Exception:
                 pass
+            return
+        if self.tray is not None:
+            try:
+                self.tray.notify(message, title)
+            except Exception:
+                pass
+
+    def _on_window_closing(self) -> bool:
+        """Windows 有托盘时最小化到托盘常驻；macOS 无托盘时正常关闭退出。"""
+        if self._quitting.is_set() or self.tray is None:
+            return True
+        self.hide_to_tray()
+        self._send_notification("氢仔 · 后台常驻", "氢仔已收起至系统托盘，继续在后台运行。")
         return False
 
     def trigger_think(self) -> None:
@@ -179,13 +206,10 @@ class DesktopCompanionApp:
                             content = str(item.get("content") or "").strip()
                             if not content:
                                 continue
-                            if (not self._window_visible or item.get("is_proactive")) and self.tray is not None:
+                            if not self._window_visible or item.get("is_proactive"):
                                 title = "氢仔 · 主动发声" if item.get("is_proactive") else "氢仔发来新消息"
                                 preview = content if len(content) <= 120 else content[:117] + "..."
-                                try:
-                                    self.tray.notify(preview, title)
-                                except Exception:
-                                    pass
+                                self._send_notification(title, preview)
                 except asyncio.TimeoutError:
                     continue
                 except Exception:
@@ -213,7 +237,9 @@ class DesktopCompanionApp:
 
     def run(self) -> None:
         self.server = _start_embedded_server()
-        self._start_tray()
+        # macOS 下 AppKit 不允许在非主线程运行 pystray 事件循环，改为原生通知中心推送
+        if sys.platform != "darwin":
+            self._start_tray()
         threading.Thread(target=self._run_ws_notifier, name="living-agent-notifier", daemon=True).start()
 
         self.window = webview.create_window(
@@ -225,7 +251,10 @@ class DesktopCompanionApp:
         )
         self.window.events.closing += self._on_window_closing
         self.window.events.shown += lambda: threading.Thread(target=_apply_window_icon, daemon=True).start()
-        webview.start(gui="edgechromium")
+        if sys.platform == "win32":
+            webview.start(gui="edgechromium")
+        else:
+            webview.start()
         self.quit_app()
 
 

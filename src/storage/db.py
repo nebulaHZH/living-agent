@@ -65,7 +65,37 @@ def init_db(engine: Engine | None = None) -> Engine:
 
     target_engine = engine or get_engine()
     SQLModel.metadata.create_all(target_engine)
+    _migrate_emotion_state_columns(target_engine)
+    _migrate_worker_job_columns(target_engine)
     return target_engine
+
+
+def _migrate_emotion_state_columns(engine: Engine) -> None:
+    """幂等补齐 emotion_states 新增的行为状态列，保留已有 SQLite 数据。"""
+    if not engine.dialect.name.startswith("sqlite"):
+        return
+    new_cols = (("energy", 0.7), ("irritation", 0.1), ("focus", 0.2))
+    with engine.begin() as conn:
+        existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(emotion_states)").fetchall()}
+        for col, default in new_cols:
+            if col not in existing:
+                conn.exec_driver_sql(
+                    f"ALTER TABLE emotion_states ADD COLUMN {col} REAL NOT NULL DEFAULT {default}"
+                )
+
+
+def _migrate_worker_job_columns(engine: Engine) -> None:
+    """幂等补齐 worker_jobs 新增的 worktree 隔离与合并列。"""
+    if not engine.dialect.name.startswith("sqlite"):
+        return
+    new_cols = ("branch_name", "worktree_path", "diff_summary")
+    with engine.begin() as conn:
+        existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(worker_jobs)").fetchall()}
+        for col in new_cols:
+            if col not in existing:
+                conn.exec_driver_sql(
+                    f"ALTER TABLE worker_jobs ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"
+                )
 
 
 def get_session(engine: Engine | None = None) -> Generator[Session, None, None]:

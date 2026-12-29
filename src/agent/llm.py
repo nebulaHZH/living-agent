@@ -31,16 +31,28 @@ class LLMConfigStore:
     def __init__(self, path: str | Path = DEFAULT_LLM_CONFIG_PATH) -> None:
         self.path = Path(path)
 
-    def _read_file(self) -> dict[str, str]:
+    def _read_raw(self) -> dict[str, Any]:
         if not self.path.is_file():
             return {}
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return {}
-        if not isinstance(data, dict):
-            return {}
-        return {k: str(v).strip() for k, v in data.items() if isinstance(v, str)}
+        return data if isinstance(data, dict) else {}
+
+    def _read_file(self) -> dict[str, str]:
+        return {k: str(v).strip() for k, v in self._read_raw().items() if isinstance(v, str)}
+
+    def load_allowed_dirs(self) -> list[str]:
+        raw = self._read_raw().get("allowed_project_dirs")
+        if isinstance(raw, list):
+            cleaned = [str(p).strip() for p in raw if isinstance(p, str) and str(p).strip()]
+            if cleaned:
+                return cleaned
+        env_raw = os.getenv("WORKER_ALLOWED_DIRS", "").strip()
+        if env_raw:
+            return [p.strip() for p in env_raw.split(",") if p.strip()]
+        return []
 
     def load(self) -> dict[str, str]:
         saved = self._read_file()
@@ -48,6 +60,7 @@ class LLMConfigStore:
             "api_key": saved.get("api_key") or os.getenv("OPENAI_API_KEY", "").strip(),
             "base_url": saved.get("base_url") or os.getenv("OPENAI_BASE_URL", "").strip(),
             "model": saved.get("model") or os.getenv("OPENAI_MODEL", "").strip() or "gpt-4o-mini",
+            "brain_model": saved.get("brain_model") or os.getenv("OPENAI_BRAIN_MODEL", "").strip(),
             "embedding_api_key": (
                 saved.get("embedding_api_key") or os.getenv("OPENAI_EMBEDDING_API_KEY", "").strip()
             ),
@@ -70,10 +83,12 @@ class LLMConfigStore:
             "api_key_masked": _mask_key(key),
             "base_url": cfg["base_url"],
             "model": cfg["model"],
+            "brain_model": cfg["brain_model"],
             "has_embedding_api_key": bool(emb_key),
             "embedding_api_key_masked": _mask_key(emb_key),
             "embedding_base_url": cfg["embedding_base_url"],
             "embedding_model": cfg["embedding_model"],
+            "allowed_project_dirs": self.load_allowed_dirs(),
         }
 
     def save(
@@ -82,13 +97,15 @@ class LLMConfigStore:
         api_key: str | None = None,
         base_url: str | None = None,
         model: str | None = None,
+        brain_model: str | None = None,
         embedding_api_key: str | None = None,
         embedding_base_url: str | None = None,
         embedding_model: str | None = None,
+        allowed_project_dirs: list[str] | None = None,
         clear_api_key: bool = False,
         clear_embedding_api_key: bool = False,
     ) -> dict[str, Any]:
-        current = self._read_file()
+        current: dict[str, Any] = self._read_raw()
         if clear_api_key:
             current.pop("api_key", None)
         elif api_key is not None and api_key.strip():
@@ -97,6 +114,8 @@ class LLMConfigStore:
             current["base_url"] = base_url.strip()
         if model is not None:
             current["model"] = model.strip()
+        if brain_model is not None:
+            current["brain_model"] = brain_model.strip()
         if clear_embedding_api_key:
             current.pop("embedding_api_key", None)
         elif embedding_api_key is not None and embedding_api_key.strip():
@@ -105,6 +124,13 @@ class LLMConfigStore:
             current["embedding_base_url"] = embedding_base_url.strip()
         if embedding_model is not None:
             current["embedding_model"] = embedding_model.strip()
+        if allowed_project_dirs is not None:
+            deduped: list[str] = []
+            for item in allowed_project_dirs:
+                s = str(item).strip()
+                if s and s not in deduped:
+                    deduped.append(s)
+            current["allowed_project_dirs"] = deduped
 
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -242,6 +268,7 @@ class OpenAILLMClient:
         api_key: str | None = None,
         base_url: str | None = None,
         model: str | None = None,
+        brain_model: str | None = None,
         embedding_api_key: str | None = None,
         embedding_base_url: str | None = None,
         embedding_model: str | None = None,
@@ -253,6 +280,7 @@ class OpenAILLMClient:
             raise ValueError("missing_api_key")
         url = (base_url if base_url is not None else os.getenv("OPENAI_BASE_URL", "")).strip() or None
         self.model = (model or os.getenv("OPENAI_MODEL", "")).strip() or "gpt-4o-mini"
+        self.brain_model = (brain_model or os.getenv("OPENAI_BRAIN_MODEL", "")).strip() or self.model
         self.embedding_model = (
             (embedding_model or os.getenv("OPENAI_EMBEDDING_MODEL", "")).strip() or "text-embedding-3-small"
         )
@@ -380,7 +408,7 @@ class OpenAILLMClient:
         tool_schemas = [t.to_openai_schema() for t in tools] if tools else None
 
         for _ in range(max(1, max_steps)):
-            kwargs: dict[str, Any] = {"model": self.model, "messages": convo}
+            kwargs: dict[str, Any] = {"model": self.brain_model, "messages": convo}
             if tool_schemas:
                 kwargs["tools"] = tool_schemas
             if temperature is not None:
@@ -407,11 +435,11 @@ class OpenAILLMClient:
         convo.append(
             {
                 "role": "user",
-                "content": "工具调用已达本轮步数上限，请立即基于以上已获得的信息输出严格 JSON 决策，并在 reply_message 中直接回复用户。",
+                "content": "工具调用已达本轮步数上限，请立即基于以上已获得的信息输出严格 JSON 意图决策。",
             }
         )
         final_kwargs: dict[str, Any] = {
-            "model": self.model,
+            "model": self.brain_model,
             "messages": convo,
             "response_format": {"type": "json_object"},
         }
@@ -419,6 +447,32 @@ class OpenAILLMClient:
             final_kwargs["temperature"] = temperature
         final_resp = self._client.chat.completions.create(**final_kwargs)
         return _parse_decision(final_resp.choices[0].message.content or "")
+
+    def speak(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        temperature: float | None = None,
+        presence_penalty: float = 0.35,
+        frequency_penalty: float = 0.25,
+    ) -> str:
+        """纯文本生成口语回复（嘴阶段）：无 JSON、无工具，使用主 model。"""
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "messages": list(messages),
+            "presence_penalty": presence_penalty,
+            "frequency_penalty": frequency_penalty,
+        }
+        if temperature is not None:
+            kwargs["temperature"] = temperature
+        try:
+            resp = self._client.chat.completions.create(**kwargs)
+        except Exception:
+            # 部分兼容接口不支持 penalty 参数，自动降级重发
+            kwargs.pop("presence_penalty", None)
+            kwargs.pop("frequency_penalty", None)
+            resp = self._client.chat.completions.create(**kwargs)
+        return (resp.choices[0].message.content or "").strip()
 
     def compress(self, topic: str, summary: str, target_max_chars: int) -> str:
         resp = self._client.chat.completions.create(

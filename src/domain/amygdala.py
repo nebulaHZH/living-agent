@@ -8,12 +8,27 @@ from sqlalchemy import JSON, Column
 from sqlalchemy.ext.mutable import MutableDict
 from sqlmodel import Field, SQLModel
 
-_DEFAULT_BASELINE: dict[str, float] = {"valence": 0.1, "arousal": 0.3}
+_DEFAULT_BASELINE: dict[str, float] = {
+    "valence": 0.1,
+    "arousal": 0.3,
+    "energy": 0.7,
+    "irritation": 0.1,
+    "focus": 0.2,
+}
 _EMOTION_BOUNDS: dict[str, tuple[float, float]] = {
     "valence": (-1.0, 1.0),
     "arousal": (0.0, 1.0),
+    "energy": (0.0, 1.0),
+    "irritation": (0.0, 1.0),
+    "focus": (0.0, 1.0),
 }
-_DEFAULT_HALF_LIFE_HOURS: dict[str, float] = {"valence": 12.0, "arousal": 2.0}
+_DEFAULT_HALF_LIFE_HOURS: dict[str, float] = {
+    "valence": 12.0,
+    "arousal": 2.0,
+    "energy": 6.0,
+    "irritation": 3.0,
+    "focus": 1.5,
+}
 
 
 def _utc_now(now: datetime | None = None) -> datetime:
@@ -50,9 +65,12 @@ class EmotionState(SQLModel, table=True):
 
     id: int = Field(default=1, primary_key=True)
 
-    # 瞬时情绪体征（随时间向 mood_baseline 指数衰减）
+    # 瞬时情绪与行为状态体征（随时间向 mood_baseline 指数衰减）
     valence: float = Field(default=0.1, description="效价：-1.0（难受）到 1.0（愉悦）")
     arousal: float = Field(default=0.3, description="唤醒度：0.0（平静）到 1.0（激动/紧张）")
+    energy: float = Field(default=0.7, description="精力：0.0（疲惫）到 1.0（充沛）")
+    irritation: float = Field(default=0.1, description="烦躁度：0.0（平和）到 1.0（烦躁）")
+    focus: float = Field(default=0.2, description="专注别的事程度：0.0（空闲）到 1.0（正忙）")
 
     # 长期心境底色，瞬时情绪随时间向此回归
     mood_baseline: dict[str, float] = Field(
@@ -81,11 +99,11 @@ class EmotionState(SQLModel, table=True):
 
         rates = half_life_hours or _DEFAULT_HALF_LIFE_HOURS
         baseline = self.mood_baseline or {}
-        for attr in ("valence", "arousal"):
+        for attr in ("valence", "arousal", "energy", "irritation", "focus"):
             hl = rates.get(attr, 0.0)
-            if attr not in baseline or hl <= 0:
+            if hl <= 0:
                 continue
-            target = float(baseline[attr])
+            target = float(baseline.get(attr, _DEFAULT_BASELINE[attr]))
             current_val = float(getattr(self, attr))
             low, high = _EMOTION_BOUNDS[attr]
             decayed = target + (current_val - target) * (2.0 ** (-elapsed_hours / hl))
@@ -126,3 +144,20 @@ class EmotionState(SQLModel, table=True):
     def suggested_temperature(self) -> float:
         """按唤醒度保守映射到 [0.5, 0.85]，避免破坏工具调用稳定性。"""
         return round(0.5 + 0.35 * _clamp(float(self.arousal), 0.0, 1.0), 2)
+
+    def speech_directive(self, local_hour: int | None = None) -> str:
+        """将内部状态映射为供脑决策的行为倾向（不暴露数值给嘴）。"""
+        hints: list[str] = []
+        if self.energy <= 0.35 or (local_hour is not None and (local_hour >= 23 or local_hour < 7)):
+            hints.append("精力偏低，回复尽量一行以内，犯懒时可以少说或只回一两个字")
+        elif self.energy >= 0.75 and self.valence >= 0.2:
+            hints.append("精力挺足，聊到兴头上可以拆成 2~3 条短气泡连发")
+        if self.irritation >= 0.55:
+            hints.append("有点烦躁，语气短而硬、略敷衍，不客套")
+        if self.focus >= 0.65:
+            hints.append("手里正琢磨别的事，先简短接半句")
+        if self.valence <= -0.35:
+            hints.append("情绪偏低，话少一点，别强装热情")
+        if not hints:
+            return "状态平稳，默认短句聊天，有话直说"
+        return "；".join(hints)
