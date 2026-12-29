@@ -451,15 +451,8 @@ class LivingAgentService:
             except Exception as exc:
                 return {"error": str(exc)}
 
-        decision = self.llm.think(
-            messages,
-            tools=tools,
-            tool_dispatcher=_dispatch,
-            max_steps=max_steps,
-            temperature=emotion.suggested_temperature(),
-        )
-
-        # 在读取 history 之后再落盘入站用户消息，避免 prompt 中重复出现同一条消息
+        # 在读取 history 之后、调用 LLM 之前立即落盘入站用户消息：
+        # 既避免 prompt 中重复出现，也保证思考期间切换会话或异常时不丢失用户提问
         if trigger_event is not None and trigger_event.kind == "message" and trigger_event.source == "external":
             self.messages.add_message(
                 session_id=scoped_session,
@@ -467,6 +460,14 @@ class LivingAgentService:
                 content=trigger_event.content,
                 now=current_time,
             )
+
+        decision = self.llm.think(
+            messages,
+            tools=tools,
+            tool_dispatcher=_dispatch,
+            max_steps=max_steps,
+            temperature=emotion.suggested_temperature(),
+        )
 
         deltas = decision.get("emotion_deltas")
         if isinstance(deltas, dict) and deltas:

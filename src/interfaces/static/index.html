@@ -1645,13 +1645,27 @@ async function loadSessions() {
   renderSessions();
 }
 
+const pendingUserMsgs = {}; // scopedKey -> [{ id, role, content }]
+let nextPendingMsgId = 1;
+
 async function loadMessages() {
-  const url = `/messages?channel=${encodeURIComponent(state.channel)}&session_id=${encodeURIComponent(state.sessionId)}&limit=80`;
+  const reqChannel = state.channel;
+  const reqSession = state.sessionId;
+  const key = scopedKey(reqChannel, reqSession);
+  const url = `/messages?channel=${encodeURIComponent(reqChannel)}&session_id=${encodeURIComponent(reqSession)}&limit=80`;
   const rows = await api(url);
+  // 防止快速切换会话时旧请求覆盖新会话画面
+  if (state.channel !== reqChannel || state.sessionId !== reqSession) return;
   $("messageList").innerHTML = "";
   for (const r of rows) {
     const ts = formatLocalTime(r.created_at);
     appendMessage(r.role === "assistant" ? "assistant" : "user", r.content, ts);
+  }
+  const pendings = pendingUserMsgs[key] || [];
+  const lastRow = rows.length ? rows[rows.length - 1] : null;
+  for (const p of pendings) {
+    if (lastRow && lastRow.role === "user" && lastRow.content === p.content) continue;
+    appendMessage(p.role, p.content);
   }
   renderEmptyIfNeeded();
 }
@@ -2026,13 +2040,20 @@ function setMode(mode) {
 async function sendCurrent() {
   const content = $("composerInput").value.trim();
   if (!content) return;
+  const reqChannel = state.channel;
+  const reqSession = state.sessionId;
+  const key = scopedKey(reqChannel, reqSession);
   const kind = state.mode;
   const wait = $("waitToggle").checked;
   const sender = $("senderInput").value.trim();
   const tags = $("tagsInput").value.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+  const role = kind === "event" ? "event" : "user";
+  const pendingItem = { id: nextPendingMsgId++, role, content };
+  if (!pendingUserMsgs[key]) pendingUserMsgs[key] = [];
+  pendingUserMsgs[key].push(pendingItem);
 
   $("composerInput").value = "";
-  appendMessage(kind === "event" ? "event" : "user", content);
+  appendMessage(role, content);
   setToast(wait ? "正在思考..." : "已进入意识流队列");
 
   const metadata = {};
@@ -2043,8 +2064,8 @@ async function sendCurrent() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        channel: state.channel,
-        session_id: state.sessionId,
+        channel: reqChannel,
+        session_id: reqSession,
         content,
         sender,
         kind,
@@ -2053,20 +2074,25 @@ async function sendCurrent() {
         wait,
       }),
     });
+    const stillHere = state.channel === reqChannel && state.sessionId === reqSession;
     if (res.accepted === false) {
       setToast(`未唤醒：${res.reason}`);
     } else if (wait && res.result) {
       setToast(res.result.blocked_reason ? `主动发声被拦截：${res.result.blocked_reason}` : "Enter 发送 · Shift+Enter 换行");
-      if (!res.result.sent_outbox && res.result.thought) {
+      if (stillHere && !res.result.sent_outbox && res.result.thought) {
         appendMessage("event", `（内部思考·未发声）${res.result.thought}`);
       }
     } else {
       setToast("已排队，等待回复推送");
     }
+    pendingUserMsgs[key] = (pendingUserMsgs[key] || []).filter((x) => x.id !== pendingItem.id);
     await Promise.all([loadStatus(), loadSessions(), loadSandboxFiles(), loadJobs()]);
   } catch (err) {
+    pendingUserMsgs[key] = (pendingUserMsgs[key] || []).filter((x) => x.id !== pendingItem.id);
     setToast(`出错：${err.message}`);
-    appendMessage("event", `发送失败：${err.message}`);
+    if (state.channel === reqChannel && state.sessionId === reqSession) {
+      appendMessage("event", `发送失败：${err.message}`);
+    }
     if (err.status === 503) openSettings();
   }
 }
