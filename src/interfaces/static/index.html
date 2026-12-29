@@ -871,13 +871,13 @@
   .diff-line { padding: 0 10px; white-space: pre; }
   .diff-add { background: #e8f5e9; color: #1b5e20; }
   .diff-del { background: #ffebee; color: #b71c1c; }
-  .diff-hunk { background: #eef3fb; color: #2b547e; font-weight: 500; padding: 2px 10px; }
+  .diff-hunk { background: #eef3fb; color: #2b547e; font-weight: 500; padding: 2px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .diff-file { background: #f2f0e8; color: var(--ink); font-weight: 600; padding: 5px 10px; border-top: 1px solid var(--border); }
   .diff-file:first-child { border-top: none; }
-  .diff-sbs-table { min-width: 100%; width: max-content; }
+  .diff-sbs-table { width: 100%; }
   .diff-sbs-head {
     display: grid;
-    grid-template-columns: 36px minmax(220px, 1fr) 36px minmax(220px, 1fr);
+    grid-template-columns: 34px minmax(0, 1fr) 34px minmax(0, 1fr);
     background: #f2f0e8;
     border-bottom: 1px solid var(--border);
     font-size: 11px;
@@ -890,18 +890,18 @@
   .diff-sbs-head span { padding: 4px 8px; }
   .diff-sbs-row {
     display: grid;
-    grid-template-columns: 36px minmax(220px, 1fr) 36px minmax(220px, 1fr);
+    grid-template-columns: 34px minmax(0, 1fr) 34px minmax(0, 1fr);
     border-bottom: 1px solid rgba(0, 0, 0, 0.03);
   }
   .diff-ln {
-    padding: 0 6px;
+    padding: 0 5px;
     text-align: right;
     color: var(--subtle);
     user-select: none;
     background: rgba(0, 0, 0, 0.02);
     border-right: 1px solid rgba(0, 0, 0, 0.05);
   }
-  .diff-code { padding: 0 8px; white-space: pre; }
+  .diff-code { padding: 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
   .diff-code.split-mid { border-right: 1px solid var(--border); }
   .diff-code.empty, .diff-ln.empty { background: #f4f3ee; }
   .diff-meta-line {
