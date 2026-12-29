@@ -836,29 +836,43 @@
   .diff-del { background: #ffebee; color: #b71c1c; }
   .diff-hunk { background: #eef3fb; color: #2b547e; font-weight: 500; }
   .diff-file { background: #f2f0e8; color: var(--ink); font-weight: 600; padding-top: 4px; padding-bottom: 4px; }
-  .diff-file-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    max-height: 96px;
-    overflow-y: auto;
-  }
-  .diff-file-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 9px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--sidebar);
-    font-family: var(--mono);
+  .diff-meta-line {
     font-size: 11.5px;
+    color: var(--subtle);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex-shrink: 0;
+  }
+  .diff-tree {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--canvas);
+    padding: 4px;
+    max-height: 150px;
+    overflow-y: auto;
+    flex-shrink: 0;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .tree-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    text-align: left;
+    padding: 4px 8px;
+    border-radius: 6px;
     color: var(--ink);
   }
-  .diff-file-chip:hover { background: var(--surface-soft); border-color: var(--border-strong); }
-  .diff-file-chip.active { background: var(--ink-primary); color: #fff; border-color: var(--ink-primary); }
-  .diff-file-chip.active .stat-add { color: #a5d6a7; }
-  .diff-file-chip.active .stat-del { color: #ef9a9a; }
+  .tree-row:hover { background: var(--surface-soft); }
+  .tree-row.dir { color: var(--muted); font-weight: 500; }
+  .tree-row.active { background: var(--ink-primary); color: #fff; }
+  .tree-row.active .stat-add { color: #a5d6a7; }
+  .tree-row.active .stat-del { color: #ef9a9a; }
+  .tree-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tree-stats { display: inline-flex; gap: 5px; flex-shrink: 0; font-size: 11px; }
   .stat-add { color: #1b5e20; font-weight: 600; }
   .stat-del { color: #b71c1c; font-weight: 600; }
   .review-ctx-banner {
@@ -1190,8 +1204,8 @@
           <button class="icon-btn" id="btnCloseDiff" type="button">← 返回列表</button>
           <span id="diffModalTitle" style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">代码 Diff</span>
         </div>
-        <div class="modal-hint" id="diffModalMeta">加载中...</div>
-        <div class="diff-file-list" id="diffFileList"></div>
+        <div class="diff-meta-line" id="diffModalMeta">加载中...</div>
+        <div class="diff-tree" id="diffFileList"></div>
         <div class="diff-viewer" id="diffViewer"></div>
         <div class="btn-grid">
           <button class="sec-btn" id="btnDiffDiscard" type="button">丢弃清理</button>
@@ -2091,52 +2105,133 @@ function renderColoredDiff(rawDiff) {
   }
 }
 
+const collapsedDiffDirs = new Set();
+
+function buildFileTree(files) {
+  const root = { name: "", fullPath: "", dirs: new Map(), files: [] };
+  for (const f of files) {
+    const parts = f.path.split("/").filter(Boolean);
+    let node = root;
+    let prefix = "";
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      const seg = parts[i];
+      prefix = prefix ? `${prefix}/${seg}` : seg;
+      if (!node.dirs.has(seg)) {
+        node.dirs.set(seg, { name: seg, fullPath: prefix, dirs: new Map(), files: [] });
+      }
+      node = node.dirs.get(seg);
+    }
+    node.files.push({ ...f, basename: parts[parts.length - 1] || f.path });
+  }
+  // 合并单子目录（如 src -> agent 显示为 src/agent）
+  const compact = (node) => {
+    const compactedDirs = [];
+    for (const child of node.dirs.values()) {
+      let cur = child;
+      let label = cur.name;
+      while (cur.dirs.size === 1 && cur.files.length === 0) {
+        const next = cur.dirs.values().next().value;
+        label += "/" + next.name;
+        cur = next;
+      }
+      compactedDirs.push({
+        label,
+        fullPath: cur.fullPath,
+        ...compact(cur),
+      });
+    }
+    compactedDirs.sort((a, b) => a.label.localeCompare(b.label));
+    node.files.sort((a, b) => a.basename.localeCompare(b.basename));
+    return { dirs: compactedDirs, files: node.files };
+  };
+  return compact(root);
+}
+
+function selectDiffTarget(filePath) {
+  selectedDiffFile = filePath;
+  setReviewContext(activeDiffJob, filePath);
+  renderDiffFileList();
+  if (!filePath) {
+    renderColoredDiff(parsedDiffFiles.map((f) => f.raw).join("\n"));
+  } else {
+    const hit = parsedDiffFiles.find((f) => f.path === filePath);
+    renderColoredDiff(hit ? hit.raw : "");
+  }
+}
+
 function renderDiffFileList() {
   const list = $("diffFileList");
   list.innerHTML = "";
   if (!parsedDiffFiles.length) return;
 
-  const makeChip = (label, filePath, added, deleted) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "diff-file-chip" + (selectedDiffFile === filePath ? " active" : "");
-    const nameSpan = document.createElement("span");
-    nameSpan.textContent = label;
-    btn.appendChild(nameSpan);
+  const makeStats = (added, deleted) => {
+    const wrap = document.createElement("span");
+    wrap.className = "tree-stats";
     if (added > 0) {
       const a = document.createElement("span");
       a.className = "stat-add";
       a.textContent = `+${added}`;
-      btn.appendChild(a);
+      wrap.appendChild(a);
     }
     if (deleted > 0) {
       const d = document.createElement("span");
       d.className = "stat-del";
       d.textContent = `-${deleted}`;
-      btn.appendChild(d);
+      wrap.appendChild(d);
     }
-    btn.onclick = () => {
-      selectedDiffFile = filePath;
-      setReviewContext(activeDiffJob, filePath);
-      renderDiffFileList();
-      if (!filePath) {
-        renderColoredDiff(parsedDiffFiles.map((f) => f.raw).join("\n"));
-      } else {
-        const hit = parsedDiffFiles.find((f) => f.path === filePath);
-        renderColoredDiff(hit ? hit.raw : "");
-      }
-    };
-    return btn;
+    return wrap;
   };
 
-  for (const f of parsedDiffFiles) {
-    list.appendChild(makeChip(f.path, f.path, f.added, f.deleted));
-  }
   if (parsedDiffFiles.length > 1) {
     const totalAdd = parsedDiffFiles.reduce((s, f) => s + f.added, 0);
     const totalDel = parsedDiffFiles.reduce((s, f) => s + f.deleted, 0);
-    list.appendChild(makeChip("全部", "", totalAdd, totalDel));
+    const allBtn = document.createElement("button");
+    allBtn.type = "button";
+    allBtn.className = "tree-row" + (selectedDiffFile === "" ? " active" : "");
+    const nameEl = document.createElement("span");
+    nameEl.className = "tree-name";
+    nameEl.textContent = `全部改动（${parsedDiffFiles.length} 个文件）`;
+    allBtn.appendChild(nameEl);
+    allBtn.appendChild(makeStats(totalAdd, totalDel));
+    allBtn.onclick = () => selectDiffTarget("");
+    list.appendChild(allBtn);
   }
+
+  const tree = buildFileTree(parsedDiffFiles);
+  const renderNode = (node, depth) => {
+    for (const dir of node.dirs) {
+      const isCollapsed = collapsedDiffDirs.has(dir.fullPath);
+      const dirBtn = document.createElement("button");
+      dirBtn.type = "button";
+      dirBtn.className = "tree-row dir";
+      dirBtn.style.paddingLeft = `${8 + depth * 14}px`;
+      const nameEl = document.createElement("span");
+      nameEl.className = "tree-name";
+      nameEl.textContent = `${isCollapsed ? "▸" : "▾"} ${dir.label}/`;
+      dirBtn.appendChild(nameEl);
+      dirBtn.onclick = () => {
+        if (isCollapsed) collapsedDiffDirs.delete(dir.fullPath);
+        else collapsedDiffDirs.add(dir.fullPath);
+        renderDiffFileList();
+      };
+      list.appendChild(dirBtn);
+      if (!isCollapsed) renderNode(dir, depth + 1);
+    }
+    for (const f of node.files) {
+      const fileBtn = document.createElement("button");
+      fileBtn.type = "button";
+      fileBtn.className = "tree-row" + (selectedDiffFile === f.path ? " active" : "");
+      fileBtn.style.paddingLeft = `${8 + depth * 14}px`;
+      const nameEl = document.createElement("span");
+      nameEl.className = "tree-name";
+      nameEl.textContent = f.basename;
+      fileBtn.appendChild(nameEl);
+      fileBtn.appendChild(makeStats(f.added, f.deleted));
+      fileBtn.onclick = () => selectDiffTarget(f.path);
+      list.appendChild(fileBtn);
+    }
+  };
+  renderNode(tree, 0);
 }
 
 async function openDiffModal(job) {
