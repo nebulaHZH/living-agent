@@ -377,11 +377,60 @@
   .agent-time { color: var(--subtle); font-size: 11.5px; }
   .agent-text {
     font-size: 14px;
-    line-height: 1.65;
-    white-space: pre-wrap;
+    line-height: 1.7;
     word-break: break-word;
     color: var(--ink);
   }
+  .md-body p { margin: 0 0 8px; }
+  .md-body p:last-child { margin-bottom: 0; }
+  .md-body h1, .md-body h2, .md-body h3 { margin: 10px 0 6px; font-weight: 600; line-height: 1.4; }
+  .md-body h1 { font-size: 16.5px; }
+  .md-body h2 { font-size: 15.5px; }
+  .md-body h3 { font-size: 14.5px; }
+  .md-body ul, .md-body ol { margin: 4px 0 8px 20px; padding: 0; }
+  .md-body li { margin: 3px 0; }
+  .md-body blockquote {
+    margin: 6px 0;
+    padding: 4px 10px;
+    border-left: 3px solid var(--border-strong);
+    color: var(--muted);
+    background: var(--canvas);
+    border-radius: 0 6px 6px 0;
+  }
+  .md-body code {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--surface-soft);
+  }
+  .md-body pre {
+    margin: 6px 0 8px;
+    padding: 10px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: #faf9f5;
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.55;
+  }
+  .md-body pre code { padding: 0; background: transparent; font-size: inherit; }
+  .md-body a { color: #2b547e; text-decoration: underline; }
+  .msg-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+  }
+  .copy-md-btn {
+    font-size: 11.5px;
+    color: var(--subtle);
+    padding: 2px 8px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+  }
+  .copy-md-btn:hover { color: var(--ink); background: var(--surface-soft); border-color: var(--border); }
 
   .msg-event-wrap { display: flex; justify-content: center; }
   .msg-event {
@@ -1515,6 +1564,113 @@ function renderEmptyIfNeeded() {
   list.appendChild(wrap);
 }
 
+function copyTextToClipboard(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+  }
+  return Promise.resolve(fallbackCopy(text));
+}
+
+function fallbackCopy(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand("copy"); } catch (_) {}
+  ta.remove();
+}
+
+function renderInlineMd(raw) {
+  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const parts = raw.split(/(`[^`]+`)/g);
+  return parts.map((part) => {
+    if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
+      return `<code>${esc(part.slice(1, -1))}</code>`;
+    }
+    let s = esc(part);
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, "$1<em>$2</em>");
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    return s;
+  }).join("");
+}
+
+function renderMarkdownHTML(raw) {
+  const text = String(raw || "").replace(/\r\n/g, "\n");
+  const lines = text.split("\n");
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.trim().startsWith("```")) {
+      const codeLines = [];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      out.push(`<pre><code>${highlightCodeHTML(codeLines.join("\n"))}</code></pre>`);
+      continue;
+    }
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+    const hm = line.match(/^(#{1,3})\s+(.+)$/);
+    if (hm) {
+      const lvl = hm[1].length;
+      out.push(`<h${lvl}>${renderInlineMd(hm[2])}</h${lvl}>`);
+      i += 1;
+      continue;
+    }
+    if (line.startsWith(">")) {
+      const qLines = [];
+      while (i < lines.length && lines[i].startsWith(">")) {
+        qLines.push(renderInlineMd(lines[i].replace(/^>\s?/, "")));
+        i += 1;
+      }
+      out.push(`<blockquote>${qLines.join("<br>")}</blockquote>`);
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        items.push(`<li>${renderInlineMd(lines[i].replace(/^\s*[-*]\s+/, ""))}</li>`);
+        i += 1;
+      }
+      out.push(`<ul>${items.join("")}</ul>`);
+      continue;
+    }
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(`<li>${renderInlineMd(lines[i].replace(/^\s*\d+\.\s+/, ""))}</li>`);
+        i += 1;
+      }
+      out.push(`<ol>${items.join("")}</ol>`);
+      continue;
+    }
+    const pLines = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !lines[i].trim().startsWith("```") &&
+      !/^(#{1,3})\s+/.test(lines[i]) &&
+      !lines[i].startsWith(">") &&
+      !/^\s*[-*]\s+/.test(lines[i]) &&
+      !/^\s*\d+\.\s+/.test(lines[i])
+    ) {
+      pLines.push(renderInlineMd(lines[i]));
+      i += 1;
+    }
+    out.push(`<p>${pLines.join("<br>")}</p>`);
+  }
+  return out.join("");
+}
+
 function appendMessage(role, content, meta = "", isProactive = false) {
   const empty = $("emptyState");
   if (empty) empty.remove();
@@ -1571,10 +1727,23 @@ function appendMessage(role, content, meta = "", isProactive = false) {
       head.appendChild(time);
     }
     const text = document.createElement("div");
-    text.className = "agent-text";
-    text.textContent = content;
+    text.className = "agent-text md-body";
+    text.innerHTML = renderMarkdownHTML(content);
+    const actions = document.createElement("div");
+    actions.className = "msg-actions";
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "copy-md-btn";
+    copyBtn.textContent = "复制 Markdown";
+    copyBtn.onclick = async () => {
+      await copyTextToClipboard(content);
+      copyBtn.textContent = "已复制 ✓";
+      setTimeout(() => { copyBtn.textContent = "复制 Markdown"; }, 1400);
+    };
+    actions.appendChild(copyBtn);
     body.appendChild(head);
     body.appendChild(text);
+    body.appendChild(actions);
     wrap.appendChild(avatar);
     wrap.appendChild(body);
     list.appendChild(wrap);
