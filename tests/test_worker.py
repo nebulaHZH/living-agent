@@ -290,9 +290,19 @@ class TestWorkerManager(unittest.TestCase):
             restart_fn=lambda: restarted.append(True),
         )
         client = TestClient(app)
+        # HTTP 查看完整 diff 与继续协作接口
+        diff_resp = client.get(f"/jobs/{job['id']}/diff")
+        self.assertEqual(diff_resp.status_code, 200)
+        self.assertIn("def mul", diff_resp.json()["diff"])
+
         m = client.post(f"/jobs/{job['id']}/merge")
         self.assertEqual(m.status_code, 200)
         self.assertEqual(m.json()["status"], "merged")
+        # 合并后 worktree 已清理，再 continue 应返回 409
+        self.assertEqual(
+            client.post(f"/jobs/{job['id']}/continue", json={"feedback": "再改一下"}).status_code,
+            409,
+        )
         final_code = (repo / "calc.py").read_text(encoding="utf-8")
         self.assertIn("def sub", final_code)
         self.assertIn("def mul", final_code)

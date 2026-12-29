@@ -42,6 +42,10 @@ class RejectJobRequest(BaseModel):
     reason: str = ""
 
 
+class ContinueJobRequest(BaseModel):
+    feedback: str = Field(min_length=1)
+
+
 class PersonaRequest(BaseModel):
     content: str = Field(min_length=1)
 
@@ -396,6 +400,28 @@ def create_app(
     @app.get("/jobs")
     def list_jobs(limit: int = Query(default=20, ge=1, le=100), status: str | None = None) -> list[dict[str, Any]]:
         return workers.list_jobs(limit=limit, status=status)
+
+    @app.get("/jobs/{job_id}/diff")
+    def get_job_diff(
+        job_id: int,
+        path: str = "",
+        max_chars: int = Query(default=20000, ge=500, le=50000),
+    ) -> dict[str, Any]:
+        try:
+            return workers.inspect_job_diff(job_id, path=path, max_chars=max_chars)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/jobs/{job_id}/continue")
+    def continue_job(job_id: int, body: ContinueJobRequest) -> dict[str, Any]:
+        try:
+            return workers.continue_job(job_id, body.feedback)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/jobs/{job_id}/approve")
     async def approve_job(job_id: int) -> dict[str, Any]:

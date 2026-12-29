@@ -736,7 +736,15 @@
   }
   .job-card.pending { border-color: rgba(201, 130, 43, 0.55); background: #fffdf9; }
   .job-meta { font-size: 11.5px; color: var(--subtle); word-break: break-all; }
-  .job-prompt { font-size: 12.5px; line-height: 1.5; color: var(--ink); white-space: pre-wrap; word-break: break-word; }
+  .job-prompt {
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--ink);
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 110px;
+    overflow-y: auto;
+  }
   .job-output {
     font-size: 11.5px;
     line-height: 1.45;
@@ -802,6 +810,38 @@
   .modal-field { display: flex; flex-direction: column; gap: 5px; }
   .modal-field label { font-size: 12px; font-weight: 500; color: var(--muted); }
   .modal-hint { font-size: 11.5px; color: var(--subtle); line-height: 1.5; }
+  .diff-modal-card {
+    width: min(920px, 92vw);
+    max-height: 88vh;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    box-shadow: 0 18px 48px rgba(26, 26, 24, 0.16);
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .diff-viewer {
+    flex: 1;
+    min-height: 220px;
+    max-height: 46vh;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: #faf9f5;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.5;
+    padding: 8px 0;
+  }
+  .diff-line { padding: 0 12px; white-space: pre; }
+  .diff-add { background: #e8f5e9; color: #1b5e20; }
+  .diff-del { background: #ffebee; color: #b71c1c; }
+  .diff-hunk { background: #eef3fb; color: #2b547e; font-weight: 500; }
+  .diff-file { background: #f2f0e8; color: var(--ink); font-weight: 600; padding-top: 4px; padding-bottom: 4px; }
+  .diff-feedback-row { display: flex; gap: 8px; align-items: center; }
+  .diff-feedback-row .field { flex: 1; }
   .settings-btn {
     display: inline-flex;
     align-items: center;
@@ -1161,6 +1201,26 @@
     <div class="btn-grid">
       <button class="sec-btn" id="btnClearKey" type="button">清除 Key</button>
       <button class="pri-btn" id="btnSaveSettings" type="button">保存并生效</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop hidden" id="diffModal">
+  <div class="diff-modal-card">
+    <div class="card-head">
+      <span id="diffModalTitle" style="font-size:15px;font-weight:600;">代码 Diff 审阅</span>
+      <button class="icon-btn" id="btnCloseDiff" type="button">关闭</button>
+    </div>
+    <div class="modal-hint" id="diffModalMeta">加载中...</div>
+    <div class="diff-viewer" id="diffViewer"></div>
+    <div class="diff-feedback-row" id="diffFeedbackRow">
+      <input class="field" id="diffFeedbackInput" type="text" placeholder="直接输入修改意见让 claude 在同一分支继续改..." />
+      <button class="sec-btn" id="btnDiffContinue" type="button">让 claude 继续改</button>
+    </div>
+    <div class="btn-grid" id="diffModalActions">
+      <button class="sec-btn" id="btnDiffAskAgent" type="button">问氢仔这个改动</button>
+      <button class="sec-btn" id="btnDiffDiscard" type="button">丢弃清理</button>
+      <button class="pri-btn" id="btnDiffMerge" type="button">批准合并</button>
     </div>
   </div>
 </div>
@@ -1637,6 +1697,20 @@ async function loadJobs() {
     }
 
     if (waitingMerge) {
+      const inspectRow = document.createElement("div");
+      inspectRow.className = "btn-grid";
+      const diffBtn = document.createElement("button");
+      diffBtn.className = "sec-btn";
+      diffBtn.textContent = "查看代码 Diff";
+      diffBtn.onclick = () => openDiffModal(j);
+      const askBtn = document.createElement("button");
+      askBtn.className = "sec-btn";
+      askBtn.textContent = "问氢仔详情";
+      askBtn.onclick = () => askAgentAboutJob(j);
+      inspectRow.appendChild(diffBtn);
+      inspectRow.appendChild(askBtn);
+      card.appendChild(inspectRow);
+
       const actions = document.createElement("div");
       actions.className = "btn-grid";
       const mergeBtn = document.createElement("button");
@@ -1894,6 +1968,99 @@ dz.onclick = () => $("filePicker").click();
 dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("over"); };
 dz.ondragleave = () => dz.classList.remove("over");
 dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove("over"); uploadFiles(e.dataTransfer.files); };
+
+let activeDiffJob = null;
+
+function askAgentAboutJob(job) {
+  $("diffModal").classList.add("hidden");
+  const branchText = job.branch_name ? `（分支 ${job.branch_name}）` : "";
+  const input = $("composerInput");
+  input.value = `帮我讲讲任务 #${job.id}${branchText}具体改了哪些代码、为什么这样改、有没有风险？`;
+  input.focus();
+  setToast(`已填入任务 #${job.id} 提问，按回车即可跟氢仔沟通`);
+}
+
+function renderColoredDiff(rawDiff) {
+  const viewer = $("diffViewer");
+  viewer.innerHTML = "";
+  const text = (rawDiff || "").trim();
+  if (!text) {
+    const empty = document.createElement("div");
+    empty.className = "diff-line";
+    empty.textContent = "（暂无代码改动）";
+    viewer.appendChild(empty);
+    return;
+  }
+  for (const line of text.split("\n")) {
+    const div = document.createElement("div");
+    let cls = "diff-line";
+    if (line.startsWith("diff --git") || line.startsWith("+++ ") || line.startsWith("--- ")) {
+      cls += " diff-file";
+    } else if (line.startsWith("@@")) {
+      cls += " diff-hunk";
+    } else if (line.startsWith("+")) {
+      cls += " diff-add";
+    } else if (line.startsWith("-")) {
+      cls += " diff-del";
+    }
+    div.className = cls;
+    div.textContent = line;
+    viewer.appendChild(div);
+  }
+}
+
+async function openDiffModal(job) {
+  activeDiffJob = job;
+  $("diffModalTitle").textContent = `任务 #${job.id} 代码 Diff（${job.branch_name || job.agent}）`;
+  $("diffModalMeta").textContent = "正在拉取完整 git diff...";
+  $("diffViewer").innerHTML = "";
+  $("diffFeedbackInput").value = "";
+  $("diffModal").classList.remove("hidden");
+  try {
+    const data = await api(`/jobs/${job.id}/diff?max_chars=30000`);
+    const commits = data.commits ? `提交：${data.commits.split("\n").join(" | ")}` : "提交：无";
+    $("diffModalMeta").textContent = `分支：${data.branch_name} · 第 ${data.rounds} 轮 · ${commits}${data.truncated ? "（内容较长已截断）" : ""}`;
+    renderColoredDiff(data.diff);
+  } catch (err) {
+    $("diffModalMeta").textContent = `加载 Diff 失败：${err.message}`;
+  }
+}
+
+$("btnCloseDiff").onclick = () => $("diffModal").classList.add("hidden");
+$("btnDiffAskAgent").onclick = () => { if (activeDiffJob) askAgentAboutJob(activeDiffJob); };
+$("btnDiffContinue").onclick = async () => {
+  if (!activeDiffJob) return;
+  const feedback = $("diffFeedbackInput").value.trim();
+  if (!feedback) { setToast("请先输入修改意见"); return; }
+  try {
+    await api(`/jobs/${activeDiffJob.id}/continue`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ feedback }),
+    });
+    $("diffModal").classList.add("hidden");
+    setToast(`已把修改意见发给任务 #${activeDiffJob.id}，claude 正在继续修改...`);
+    await loadJobs();
+  } catch (err) { setToast(`发送失败：${err.message}`); }
+};
+$("btnDiffMerge").onclick = async () => {
+  if (!activeDiffJob) return;
+  try {
+    await api(`/jobs/${activeDiffJob.id}/merge`, { method: "POST" });
+    $("diffModal").classList.add("hidden");
+    setToast(`已合并任务 #${activeDiffJob.id} 到当前分支`);
+    await loadJobs();
+  } catch (err) { setToast(`合并失败：${err.message}`); }
+};
+$("btnDiffDiscard").onclick = async () => {
+  if (!activeDiffJob) return;
+  try {
+    await api(`/jobs/${activeDiffJob.id}/discard`, { method: "POST" });
+    $("diffModal").classList.add("hidden");
+    setToast(`已丢弃并清理任务 #${activeDiffJob.id}`);
+    await loadJobs();
+  } catch (err) { setToast(`清理失败：${err.message}`); }
+};
 
 $("btnOpenSettings").onclick = openSettings;
 $("btnCloseSettings").onclick = () => $("settingsModal").classList.add("hidden");
