@@ -532,7 +532,15 @@
     transition: width 0.18s ease;
   }
   .inspector.resizing { transition: none; }
-  .inspector.diff-wide { width: min(760px, 56vw); }
+  .inspector.diff-wide { width: min(640px, max(360px, calc(100vw - 660px))); }
+  .inspector.diff-fullscreen {
+    position: fixed;
+    inset: 0;
+    width: 100vw !important;
+    max-width: 100vw !important;
+    z-index: 40;
+    border-left: none;
+  }
   .inspector-head {
     height: 56px;
     flex-shrink: 0;
@@ -1264,7 +1272,10 @@
             <button class="icon-btn" id="btnToggleDiffTree" type="button">收起文件树</button>
             <span id="diffModalTitle" style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">代码 Diff</span>
           </div>
-          <button class="icon-btn" id="btnToggleDiffMode" type="button">切换单栏</button>
+          <div class="diff-toolbar-group">
+            <button class="icon-btn" id="btnToggleDiffMode" type="button">切换单栏</button>
+            <button class="icon-btn" id="btnToggleDiffFull" type="button">全屏</button>
+          </div>
         </div>
         <div class="diff-meta-line" id="diffModalMeta">加载中...</div>
         <div class="diff-workspace">
@@ -2089,6 +2100,13 @@ let selectedDiffFile = "";
 let reviewContext = null;
 let diffViewMode = "split"; // "split" (旧|新并排) | "unified" (单栏)
 let diffTreeCollapsed = false;
+let diffFullscreen = false;
+
+function setDiffFullscreen(enabled) {
+  diffFullscreen = Boolean(enabled);
+  $("inspector").classList.toggle("diff-fullscreen", diffFullscreen);
+  $("btnToggleDiffFull").textContent = diffFullscreen ? "退出全屏" : "全屏";
+}
 
 function updateReviewContextBanner() {
   const banner = $("reviewCtxBanner");
@@ -2118,6 +2136,7 @@ function closeSideDiff() {
   activeDiffJob = null;
   parsedDiffFiles = [];
   selectedDiffFile = "";
+  setDiffFullscreen(false);
   setReviewContext(null, "");
   $("jobDiffView").classList.add("hidden");
   $("jobListWrap").classList.remove("hidden");
@@ -2451,8 +2470,12 @@ $("btnToggleDiffMode").onclick = () => {
   $("btnToggleDiffMode").textContent = diffViewMode === "split" ? "切换单栏" : "切换并排";
   selectDiffTarget(selectedDiffFile);
 };
+$("btnToggleDiffFull").onclick = () => setDiffFullscreen(!diffFullscreen);
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && diffFullscreen) setDiffFullscreen(false);
+});
 
-// 拖拽调节右侧面板宽度
+// 拖拽调节右侧面板宽度（始终为中间对话框保留至少 420px）
 (() => {
   const resizer = $("inspectorResizer");
   const inspector = $("inspector");
@@ -2460,7 +2483,7 @@ $("btnToggleDiffMode").onclick = () => {
   let startX = 0;
   let startW = 0;
   resizer.addEventListener("mousedown", (e) => {
-    if (inspector.classList.contains("hidden")) return;
+    if (inspector.classList.contains("hidden") || diffFullscreen) return;
     dragging = true;
     startX = e.clientX;
     startW = inspector.getBoundingClientRect().width;
@@ -2471,8 +2494,10 @@ $("btnToggleDiffMode").onclick = () => {
   });
   window.addEventListener("mousemove", (e) => {
     if (!dragging) return;
+    const sidebarEl = document.querySelector(".sidebar");
+    const sidebarW = sidebarEl ? sidebarEl.getBoundingClientRect().width : 0;
     const minW = 300;
-    const maxW = Math.max(420, Math.floor(window.innerWidth * 0.78));
+    const maxW = Math.max(360, Math.min(760, Math.floor(window.innerWidth - sidebarW - 420)));
     const nextW = Math.min(maxW, Math.max(minW, startW + (startX - e.clientX)));
     inspector.style.width = `${nextW}px`;
   });
