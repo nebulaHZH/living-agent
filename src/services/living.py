@@ -264,7 +264,7 @@ class LivingAgentService:
         builtins = [
             ToolSpec(
                 name="recall_memories",
-                description="主动按语义线索翻查全局海马体记忆（含跨渠道记忆与残影）。",
+                description="翻查脑海里更早的相关回忆。",
                 parameters={
                     "type": "object",
                     "properties": {
@@ -277,7 +277,7 @@ class LivingAgentService:
             ),
             ToolSpec(
                 name="save_memory",
-                description="创建或更新一条海马体总结文档（绝对日期，仅存提炼结论）。",
+                description="把值得记住的事或读完长文档后的核心结论记在心里。",
                 parameters={
                     "type": "object",
                     "properties": {
@@ -293,7 +293,7 @@ class LivingAgentService:
             ),
             ToolSpec(
                 name="emphasize_memory",
-                description="强调某条重要记忆，拉长半衰期并豁免缩短。",
+                description="把某件特别重要的事牢牢记住。",
                 parameters={
                     "type": "object",
                     "properties": {"memory_id": {"type": "integer"}},
@@ -352,44 +352,48 @@ class LivingAgentService:
         system_prompt = (
             f"{persona_text}\n\n"
             "---\n"
-            "【意识流与输出协议】\n"
-            "请先按需调用工具（整理记忆或执行外部动作；阅读长文件/论文后应及时用 save_memory 沉淀核心结论），最后只输出严格 JSON：\n"
+            "以下仅是底层记录格式（严禁在聊天正文里提及这些字段、工具名或任何系统词如 watcher/沙箱/唤醒/跨轮）：\n"
+            "按需使用工具后，最后只输出一个严格 JSON 对象：\n"
             "{\n"
-            '  "thought": "你这一刻真实的内心独白（会延续到下一轮，保持思绪连贯）",\n'
-            '  "curiosities": ["你此刻心里惦记的 1~3 个未解问题或想折腾的发明点子（不更新可省略）"],\n'
+            '  "thought": "此刻心里真实的念头（仅自己知道）",\n'
+            '  "curiosities": ["此刻心里惦记的 1~3 个问题或点子（不更新可省略）"],\n'
             '  "emotion_deltas": {"valence": -0.3~0.3, "arousal": -0.3~0.3},\n'
             '  "reason": "情绪变化原因（可选）",\n'
-            '  "should_send": true 或 false,\n'
-            '  "target_channel": "仅填渠道名如 web（回复当前会话请留空）",\n'
-            '  "target_session_id": "仅填会话ID不含渠道前缀（回复当前会话请留空）",\n'
-            '  "reply_message": "要发送的消息正文",\n'
-            '  "next_check_minutes": null 或正数（心理节律/定时提醒：有约定或没想透想过会儿接着琢磨时可填）\n'
-            "}\n"
-            "判断对方刚道别/在忙/无需回应时，设 should_send=false。"
+            '  "should_send": true 或 false（此刻不想开口说话就填 false，不要在正文里说“我闭嘴等你”）,\n'
+            '  "target_channel": "回复当前对话请留空",\n'
+            '  "target_session_id": "回复当前对话请留空",\n'
+            '  "reply_message": "要发给对方的话",\n'
+            '  "next_check_minutes": null 或正数（有约好过会儿叫对方，或想过会儿自己再看一眼时填分钟数）\n'
+            "}"
         )
         display_now = now if (now is not None and now.tzinfo is not None) else datetime.now().astimezone()
+        mood_detail = f"（{emotion.last_reason}）" if emotion.last_reason else ""
         lines = [
-            f"时间：{display_now.isoformat()}" + (f"（{elapsed_hint}）" if elapsed_hint else ""),
-            f"当前情绪：{emotion.mood_hint()}（valence={emotion.valence}, arousal={emotion.arousal}, reason={emotion.last_reason}）",
-            f"当前渠道：{channel}，当前会话：{session_id}",
+            f"现在时间：{display_now.strftime('%Y-%m-%d %H:%M')}" + (f"（{elapsed_hint}）" if elapsed_hint else ""),
+            f"当前情绪：{emotion.mood_hint()}{mood_detail}",
         ]
         if stream_state["thoughts"]:
-            lines.append("最近的内心独白（延续思绪）：")
+            lines.append("刚才心里闪过的念头：")
             for t_item in stream_state["thoughts"]:
                 lines.append(f"- {t_item['text']}")
         if stream_state["curiosities"]:
-            lines.append("当前惦记的好奇心/未解问题：")
+            lines.append("心里一直惦记着的事：")
             for c_item in stream_state["curiosities"]:
                 lines.append(f"- {c_item}")
         if recalled:
-            lines.append("关联海马体记忆：")
+            lines.append("脑海里浮现的相关回忆：")
             for item in recalled:
                 lines.append(f"- [#{item['id']}] {item['topic']}：{item['summary']}")
         if trigger_event is not None:
-            sender_info = f"（发送者：{trigger_event.sender}）" if trigger_event.sender else ""
-            lines.append(f"触发事件[{trigger_event.kind}]{sender_info}：{trigger_event.content}")
+            if trigger_event.kind == "message":
+                speaker = f"{trigger_event.sender}" if trigger_event.sender else "对方"
+                lines.append(f"{speaker}说：{trigger_event.content}")
+            elif trigger_event.kind == "event":
+                lines.append(f"你注意到：{trigger_event.content}")
+            else:
+                lines.append(f"此刻状态：{trigger_event.content}")
         else:
-            lines.append("触发事件[internal_think]：空闲内省与信息整理。")
+            lines.append("此刻状态：刚清闲下来，脑子里自然转了转刚才的事。")
 
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt},

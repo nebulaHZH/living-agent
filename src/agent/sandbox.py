@@ -278,7 +278,7 @@ class DockerSandbox:
         return [
             ToolSpec(
                 name="sandbox_list_files",
-                description="列出沙箱 /workspace 目录下的文件与大小。",
+                description="查看你工作台目录（/workspace）里放了哪些文件。",
                 parameters={
                     "type": "object",
                     "properties": {
@@ -289,7 +289,7 @@ class DockerSandbox:
             ),
             ToolSpec(
                 name="sandbox_read_file",
-                description="读取沙箱 /workspace 中的文本文件预览（自动截断防上下文膨胀）。",
+                description="打开并阅读工作台（/workspace）里的文本文件。",
                 parameters={
                     "type": "object",
                     "properties": {
@@ -302,21 +302,21 @@ class DockerSandbox:
             ),
             ToolSpec(
                 name="sandbox_write_file",
-                description="在沙箱 /workspace 中写入文本文件或脚本（自动创建子目录）。",
+                description="在工作台（/workspace）里写文件或保存草稿脚本。",
                 parameters={
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": "相对文件路径"},
                         "content": {"type": "string", "description": "UTF-8 文本内容"},
                     },
-                    "required": ["path", "content"],
+                    "required": ["path"],
                 },
                 handler=self.write_file,
                 high_risk=True,
             ),
             ToolSpec(
                 name="sandbox_run_python",
-                description="在常驻断网 Docker 沙箱（/workspace）中执行 Python 3 代码，适合数据清洗与计算。",
+                description="在你的工作台（/workspace）里运行一段 Python 3 脚本来做计算、解析文件或验证想法。",
                 parameters={
                     "type": "object",
                     "properties": {

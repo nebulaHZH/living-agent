@@ -74,15 +74,15 @@ class SandboxWatcher:
             if prev == meta:
                 continue
             change = "created" if prev is None else "modified"
-            label = "新增" if change == "created" else "修改"
+            verb = "多了" if change == "created" else "更新了"
             target_channel, target_session_id = (
                 self.target_resolver() if self.target_resolver is not None else ("sandbox", "watcher")
             )
             ev = IncomingEvent(
                 channel=target_channel or "web",
                 session_id=target_session_id or "default",
-                sender="sandbox_watcher",
-                content=f"检测到沙箱文件{label}：{rel_path}（{meta[1]} bytes）",
+                sender="",
+                content=f"工作台桌面上刚{verb}一份文件：{rel_path}（{meta[1]} 字节）",
                 kind="event",
                 source="external",
                 priority=EventPriority.NORMAL,

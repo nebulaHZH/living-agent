@@ -199,7 +199,7 @@ class MindLoop:
                 IncomingEvent(
                     channel="web",
                     session_id="default",
-                    content="每日睡眠整理：复盘当日经历并压缩低留存记忆。",
+                    content="夜深了，迷迷糊糊把今天发生的事在脑子里过了一遍。",
                     kind="sleep_consolidate",
                     source="system",
                     priority=EventPriority.IDLE,
@@ -216,7 +216,7 @@ class MindLoop:
                 IncomingEvent(
                     channel=target_ch,
                     session_id=target_sid,
-                    content="前瞻唤醒时间到达，检查是否需要跟进、提醒或整理。",
+                    content="时间到了，忽然想起刚才心里记着要看一眼或跟对方说一声的事。",
                     kind="internal_think",
                     source="system",
                     priority=EventPriority.IDLE,
@@ -237,7 +237,7 @@ class MindLoop:
                     IncomingEvent(
                         channel=target_ch,
                         session_id=target_sid,
-                        content="空闲内省：整理新信息并决定是否需要主动联系。",
+                        content="刚清闲下来，脑子里自然回味了一下刚才的事。",
                         kind="internal_think",
                         source="system",
                         priority=EventPriority.IDLE,
@@ -277,9 +277,8 @@ class MindLoop:
                                 channel=target_ch,
                                 session_id=target_sid,
                                 content=(
-                                    "独处自由漫游：顺着最近的内心独白、好奇心清单或记忆随便琢磨点什么；"
-                                    "完全不必为了说话而发消息（大多数时候可以静默思考、翻记忆或在沙箱做点小实验，"
-                                    "设 should_send=false）；只有真正想到好点子或很想聊的事时，才设 should_send=true 找对方聊。"
+                                    "这会儿没人找你，你一个人待着，脑子里随便转了转最近惦记的事。"
+                                    "不想说话就安静自己琢磨、翻翻回忆或在工作台折腾点东西；真想到好玩的再跟对方聊。"
                                 ),
                                 kind="spontaneous_think",
                                 source="system",
