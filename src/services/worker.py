@@ -1,4 +1,4 @@
-"""异步 CLI Worker 派活引擎（白名单 + Git Worktree 隔离执行 + 合并人工审批 + 结果自动回流）。"""
+"""异步 CLI Worker 派活引擎（白名单 + Git Worktree 隔离执行 + 多轮续聊评审 + 合并人工审批）。"""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 from typing import Any
+import uuid
 
 from sqlalchemy.engine import Engine
 from sqlmodel import Session
@@ -25,12 +26,21 @@ CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
 EventCallback = Callable[[IncomingEvent], Awaitable[Any]]
 AllowedDirsProvider = Callable[[], list[str | Path]]
 
-_ADAPTERS: dict[str, Callable[[str], list[str]]] = {
-    "claude": lambda prompt: ["claude", "-p", "--permission-mode", "acceptEdits", prompt],
-    "codex": lambda prompt: ["codex", "exec", "--full-auto", prompt],
-}
-
+SELF_REPO_ROOT = Path(__file__).resolve().parents[2]
+_SUPPORTED_AGENTS = {"claude", "codex"}
 _WORKTREE_ROOT_NAME = ".living-agent-worktrees"
+
+
+def _build_cli_cmd(agent: str, prompt: str, *, session_id: str = "", resume: bool = False) -> list[str]:
+    if agent == "claude":
+        cmd = ["claude", "-p", "--permission-mode", "acceptEdits"]
+        if session_id:
+            cmd.extend(["--resume" if resume else "--session-id", session_id])
+        cmd.append(prompt)
+        return cmd
+    if agent == "codex":
+        return ["codex", "exec", "--full-auto", prompt]
+    raise ValueError(f"unsupported_agent: {agent}")
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -54,6 +64,9 @@ def _job_dict(job: WorkerJob) -> dict[str, Any]:
         "status": job.status,
         "branch_name": job.branch_name,
         "worktree_path": job.worktree_path,
+        "base_sha": job.base_sha,
+        "session_id": job.session_id,
+        "rounds": job.rounds,
         "diff_summary": job.diff_summary,
         "exit_code": job.exit_code,
         "output_summary": job.output_summary,
@@ -80,7 +93,7 @@ def _ensure_git_exclude(repo_root: Path) -> None:
 
 
 class WorkerManager:
-    """管理外部 CLI Agent（claude / codex）的隔离 Worktree 执行、合并审批与结果回流。"""
+    """管理外部 CLI Agent（claude / codex）的隔离 Worktree 执行、多轮协作评审与合并审批。"""
 
     def __init__(
         self,
@@ -178,26 +191,42 @@ class WorkerManager:
         top = _to_text(res.stdout).strip()
         return Path(top).resolve() if top else None
 
-    def _spawn_execution(self, job_id: int) -> None:
-        task = asyncio.create_task(self._execute_and_report(job_id))
+    def _spawn_execution(
+        self,
+        job_id: int,
+        *,
+        prompt_override: str | None = None,
+        is_followup: bool = False,
+    ) -> None:
+        task = asyncio.create_task(
+            self._execute_and_report(job_id, prompt_override=prompt_override, is_followup=is_followup)
+        )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    def _schedule_execution(self, job_id: int) -> bool:
+    def _schedule_execution(
+        self,
+        job_id: int,
+        *,
+        prompt_override: str | None = None,
+        is_followup: bool = False,
+    ) -> bool:
         try:
-            loop = asyncio.get_running_loop()
-            self._spawn_execution(job_id)
+            asyncio.get_running_loop()
+            self._spawn_execution(job_id, prompt_override=prompt_override, is_followup=is_followup)
             return True
         except RuntimeError:
             if self._loop is not None and self._loop.is_running():
-                self._loop.call_soon_threadsafe(self._spawn_execution, job_id)
+                self._loop.call_soon_threadsafe(
+                    lambda: self._spawn_execution(job_id, prompt_override=prompt_override, is_followup=is_followup)
+                )
                 return True
             return False
 
     def request_job(self, agent: str, cwd: str, prompt: str) -> dict[str, Any]:
         """创建委派任务：worktree 模式下自动隔离执行，否则创建待审批记录。"""
         agent_key = (agent or "").strip().lower()
-        if agent_key not in _ADAPTERS:
+        if agent_key not in _SUPPORTED_AGENTS:
             raise ValueError(f"unsupported_agent: {agent}")
         task_prompt = (prompt or "").strip()
         if not task_prompt:
@@ -228,6 +257,8 @@ class WorkerManager:
                     cwd=str(resolved_cwd),
                     prompt=task_prompt,
                     status="running",
+                    session_id=str(uuid.uuid4()) if agent_key == "claude" else "",
+                    rounds=1,
                     started_at=_utc_now().isoformat(),
                 )
             )
@@ -240,14 +271,85 @@ class WorkerManager:
         self._schedule_execution(int(snapshot["id"]))
         return snapshot
 
+    def continue_job(self, job_id: int, feedback: str) -> dict[str, Any]:
+        """在同一个 worktree 分支与子 Agent 会话中发起下一轮修改意见（多轮协作）。"""
+        note = (feedback or "").strip()
+        if not note:
+            raise ValueError("empty_feedback")
+
+        with Session(self.engine) as session:
+            repo = WorkerJobRepository(session)
+            job = repo.get_job(int(job_id))
+            if job is None:
+                raise KeyError("job_not_found")
+            if job.status not in {"succeeded", "failed"}:
+                raise ValueError(f"invalid_job_status: {job.status}")
+            if not job.worktree_path or not job.branch_name or not Path(job.worktree_path).is_dir():
+                raise ValueError("worktree_not_available")
+            job.rounds = int(job.rounds or 1) + 1
+            job.status = "running"
+            job.error = ""
+            saved = repo.save_job(job)
+            snapshot = _job_dict(saved)
+
+        self._schedule_execution(int(job_id), prompt_override=note, is_followup=True)
+        return snapshot
+
+    def inspect_job_diff(self, job_id: int, path: str = "", max_chars: int = 12000) -> dict[str, Any]:
+        """查看指定任务隔离 worktree 相对基线的完整提交记录与 git diff，供氢仔审核。"""
+        with Session(self.engine) as session:
+            job = WorkerJobRepository(session).get_job(int(job_id))
+            if job is None:
+                raise KeyError("job_not_found")
+            wt_str = job.worktree_path
+            branch_name = job.branch_name
+            base_sha = job.base_sha
+            rounds = job.rounds
+            status = job.status
+
+        if not wt_str or not Path(wt_str).is_dir():
+            raise ValueError("worktree_not_available")
+        wt_root = Path(wt_str)
+        diff_range = f"{base_sha}..HEAD" if base_sha else "HEAD~1..HEAD"
+
+        log_res = self._git(["log", "--oneline", diff_range], wt_root, timeout=15)
+        stat_res = self._git(["diff", "--stat", diff_range], wt_root, timeout=15)
+
+        diff_args = ["diff", diff_range]
+        clean_path = (path or "").strip()
+        if clean_path:
+            if clean_path.startswith("-") or ".." in Path(clean_path).parts:
+                raise ValueError("invalid_diff_path")
+            diff_args.extend(["--", clean_path])
+        diff_res = self._git(diff_args, wt_root, timeout=15)
+
+        limit = max(500, min(int(max_chars), 20000))
+        raw_diff = _to_text(diff_res.stdout).strip()
+        return {
+            "job_id": int(job_id),
+            "status": status,
+            "branch_name": branch_name,
+            "rounds": rounds,
+            "commits": _to_text(log_res.stdout).strip(),
+            "diff_stat": _to_text(stat_res.stdout).strip(),
+            "diff": _truncate(raw_diff, limit),
+            "truncated": len(raw_diff) > limit,
+        }
+
     def list_jobs(self, *, limit: int = 20, status: str | None = None) -> list[dict[str, Any]]:
         with Session(self.engine) as session:
             rows = WorkerJobRepository(session).list_jobs(limit=limit, status=status)
             return [_job_dict(r) for r in rows]
 
-    async def run_job(self, job_id: int) -> None:
+    async def run_job(
+        self,
+        job_id: int,
+        *,
+        prompt_override: str | None = None,
+        is_followup: bool = False,
+    ) -> None:
         """供无绑定事件循环的测试显式执行已创建的 running 任务。"""
-        await self._execute_and_report(job_id)
+        await self._execute_and_report(job_id, prompt_override=prompt_override, is_followup=is_followup)
 
     async def approve_job(self, job_id: int, *, now: datetime | None = None) -> dict[str, Any]:
         """批准待审批任务并在后台异步执行，立即返回 running 状态。"""
@@ -406,18 +508,27 @@ class WorkerManager:
         )
         return snapshot
 
-    async def _execute_and_report(self, job_id: int) -> None:
+    async def _execute_and_report(
+        self,
+        job_id: int,
+        *,
+        prompt_override: str | None = None,
+        is_followup: bool = False,
+    ) -> None:
         with Session(self.engine) as session:
             job = WorkerJobRepository(session).get_job(job_id)
             if job is None:
                 return
             agent = job.agent
             cwd = Path(job.cwd)
-            prompt = job.prompt
+            prompt = (prompt_override if prompt_override is not None else job.prompt).strip()
             branch_name = job.branch_name
             worktree_path = job.worktree_path
+            base_sha = job.base_sha
+            session_id = job.session_id
+            rounds = int(job.rounds or 1)
 
-        cmd = _ADAPTERS[agent](prompt)
+        cmd = _build_cli_cmd(agent, prompt, session_id=session_id, resume=is_followup)
         status = "failed"
         exit_code: int | None = None
         output_summary = ""
@@ -425,13 +536,20 @@ class WorkerManager:
         error = ""
         exec_cwd = cwd
         repo_root: Path | None = None
-        base_sha = ""
-        worktree_created = False
+        worktree_ready = False
 
         if branch_name and worktree_path:
             repo_root = self._find_git_root(cwd)
             if repo_root is None:
                 error = "cwd_not_git_repo"
+            elif is_followup:
+                wt_path = Path(worktree_path)
+                if not wt_path.is_dir():
+                    error = "worktree_not_available"
+                else:
+                    rel = cwd.relative_to(repo_root) if cwd != repo_root else Path(".")
+                    exec_cwd = (wt_path / rel).resolve()
+                    worktree_ready = True
             else:
                 def _prepare_worktree() -> tuple[str, Path]:
                     wt_path = Path(worktree_path)
@@ -452,7 +570,7 @@ class WorkerManager:
 
                 try:
                     base_sha, exec_cwd = await asyncio.to_thread(_prepare_worktree)
-                    worktree_created = True
+                    worktree_ready = True
                 except Exception as exc:
                     error = str(exc)
 
@@ -490,7 +608,7 @@ class WorkerManager:
                 status = "failed"
                 error = str(exc)
 
-        if worktree_created and repo_root is not None:
+        if worktree_ready and repo_root is not None:
             wt_root = Path(worktree_path)
             if status == "succeeded":
                 def _finalize_worktree() -> str:
@@ -502,7 +620,7 @@ class WorkerManager:
                             [
                                 "-c", "user.name=living-agent",
                                 "-c", "user.email=living-agent@local",
-                                "commit", "-m", f"agent(job-{job_id}): {short_msg}",
+                                "commit", "-m", f"agent(job-{job_id} r{rounds}): {short_msg}",
                             ],
                             wt_root,
                             timeout=20,
@@ -512,7 +630,8 @@ class WorkerManager:
                     return _truncate(_to_text(diff_res.stdout).strip(), 2000)
 
                 diff_summary = await asyncio.to_thread(_finalize_worktree)
-            else:
+            elif not is_followup:
+                # 仅首轮失败时清理空 worktree；多轮续聊失败保留现场以便复查或重试
                 await asyncio.to_thread(self._cleanup_worktree, repo_root, worktree_path, branch_name)
 
         with Session(self.engine) as session:
@@ -522,17 +641,22 @@ class WorkerManager:
                 return
             current.status = status
             current.exit_code = exit_code
+            current.base_sha = base_sha
             current.output_summary = output_summary
-            current.diff_summary = diff_summary
+            if diff_summary or not is_followup:
+                current.diff_summary = diff_summary
             current.error = error
             current.finished_at = _utc_now().isoformat()
             repo.save_job(current)
 
-        summary_parts = [f"委派任务 #{job_id}（{agent}）已结束，状态：{status}。"]
+        summary_parts = [f"委派任务 #{job_id}（{agent}，第 {rounds} 轮）已结束，状态：{status}。"]
         if branch_name and status == "succeeded":
-            summary_parts.append(f"隔离分支：{branch_name}（等待用户在任务面板批准合并）")
+            summary_parts.append(
+                f"隔离分支：{branch_name}（你可以先用 inspect_worker_diff 审阅代码；"
+                "若需继续修改请用 continue_worker_job，验收满意后告知用户在任务面板点「批准合并」）"
+            )
         if diff_summary:
-            summary_parts.append(f"代码改动：\n{diff_summary}")
+            summary_parts.append(f"累计代码改动：\n{diff_summary}")
         if output_summary or error:
             summary_parts.append(f"输出摘要：{output_summary or error}")
         await self.on_event(
@@ -548,6 +672,7 @@ class WorkerManager:
                 metadata={
                     "job_id": job_id,
                     "status": status,
+                    "rounds": rounds,
                     "exit_code": exit_code,
                     "branch_name": branch_name,
                     "diff_summary": diff_summary,
@@ -568,12 +693,13 @@ class WorkerManager:
         self._tasks.clear()
 
     def build_tools(self) -> list[ToolSpec]:
-        """构造挂载给 MindLoop 的派活与任务查询工具。"""
+        """构造挂载给 MindLoop 的派活、审阅与多轮协作工具。"""
         desc = (
-            "向外部 CLI Agent（claude / codex）派发改代码任务。"
-            "会自动在目标 Git 仓库的独立 worktree 分支中隔离执行（绝不碰用户当前工作区），"
-            "完成后回报分支名与 diff 摘要，由用户在任务面板点击「批准合并」才会合入主分支。"
-            "cwd 必须在允许的项目目录白名单内且为 Git 仓库。"
+            "向外部编码代理（claude / codex）派发写代码与写单测任务。"
+            "会在目标 Git 仓库的独立 worktree 分支中隔离执行（绝不碰用户当前工作区）；"
+            f"你自己的本体源码位于 {SELF_REPO_ROOT}（若在白名单内，你可以读自己源码并派 claude 给自己升级能力）。"
+            "派活时应明确要求对方顺带编写并跑通单测；完成后你应调用 inspect_worker_diff 审阅改动，"
+            "不满意就用 continue_worker_job 多轮沟通，验收满意后再让用户在任务面板点「批准合并」。"
         )
         return [
             ToolSpec(
@@ -584,7 +710,7 @@ class WorkerManager:
                     "properties": {
                         "agent": {"type": "string", "enum": ["claude", "codex"], "description": "执行器名称（本机优先用 claude）"},
                         "cwd": {"type": "string", "description": "白名单内的 Git 项目绝对路径"},
-                        "prompt": {"type": "string", "description": "要委派给子 Agent 的完整改代码任务说明"},
+                        "prompt": {"type": "string", "description": "完整需求与验收标准（含要求编写并运行单测）"},
                     },
                     "required": ["agent", "cwd", "prompt"],
                 },
@@ -592,8 +718,36 @@ class WorkerManager:
                 high_risk=True,
             ),
             ToolSpec(
+                name="inspect_worker_diff",
+                description="查看指定委派任务在隔离 worktree 中相对基线的真实 git diff 与提交记录，用于 Code Review 验收。",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "job_id": {"type": "integer", "description": "任务 ID"},
+                        "path": {"type": "string", "description": "可选，仅看某个文件/目录的 diff", "default": ""},
+                        "max_chars": {"type": "integer", "default": 12000},
+                    },
+                    "required": ["job_id"],
+                },
+                handler=self.inspect_job_diff,
+            ),
+            ToolSpec(
+                name="continue_worker_job",
+                description="在同一任务、同一 worktree 分支和同一个 claude 会话中继续发送审核意见或补充需求，支持多轮打磨。",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "job_id": {"type": "integer", "description": "要继续协作的任务 ID"},
+                        "feedback": {"type": "string", "description": "你的审核意见、发现的问题或下一步修改要求"},
+                    },
+                    "required": ["job_id", "feedback"],
+                },
+                handler=self.continue_job,
+                high_risk=True,
+            ),
+            ToolSpec(
                 name="list_worker_jobs",
-                description="查询最近的外部 Agent 改代码任务状态、隔离分支与 diff 摘要。",
+                description="查询最近的外部 Agent 改代码任务状态、轮次、隔离分支与 diff 摘要。",
                 parameters={
                     "type": "object",
                     "properties": {

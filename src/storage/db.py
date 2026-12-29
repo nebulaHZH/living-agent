@@ -85,17 +85,22 @@ def _migrate_emotion_state_columns(engine: Engine) -> None:
 
 
 def _migrate_worker_job_columns(engine: Engine) -> None:
-    """幂等补齐 worker_jobs 新增的 worktree 隔离与合并列。"""
+    """幂等补齐 worker_jobs 新增的 worktree 隔离、多轮协作与合并列。"""
     if not engine.dialect.name.startswith("sqlite"):
         return
-    new_cols = ("branch_name", "worktree_path", "diff_summary")
+    new_cols = (
+        ("branch_name", "TEXT NOT NULL DEFAULT ''"),
+        ("worktree_path", "TEXT NOT NULL DEFAULT ''"),
+        ("base_sha", "TEXT NOT NULL DEFAULT ''"),
+        ("session_id", "TEXT NOT NULL DEFAULT ''"),
+        ("rounds", "INTEGER NOT NULL DEFAULT 1"),
+        ("diff_summary", "TEXT NOT NULL DEFAULT ''"),
+    )
     with engine.begin() as conn:
         existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(worker_jobs)").fetchall()}
-        for col in new_cols:
+        for col, ddl in new_cols:
             if col not in existing:
-                conn.exec_driver_sql(
-                    f"ALTER TABLE worker_jobs ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"
-                )
+                conn.exec_driver_sql(f"ALTER TABLE worker_jobs ADD COLUMN {col} {ddl}")
 
 
 def get_session(engine: Engine | None = None) -> Generator[Session, None, None]:

@@ -221,6 +221,86 @@ class TestWorkerManager(unittest.TestCase):
         self.assertEqual(discarded.json()["status"], "discarded")
         self.assertFalse(Path(job2["worktree_path"]).exists())
 
+    def test_multi_round_review_continue_and_restart_endpoint(self) -> None:
+        repo = self.allowed / "collab_repo"
+        repo.mkdir()
+        git_env = {"cwd": str(repo), "check": True, "capture_output": True, "text": True}
+        subprocess.run(["git", "init"], **git_env)
+        subprocess.run(["git", "config", "user.name", "tester"], **git_env)
+        subprocess.run(["git", "config", "user.email", "tester@local"], **git_env)
+        (repo / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+        subprocess.run(["git", "add", "calc.py"], **git_env)
+        subprocess.run(["git", "commit", "-m", "init"], **git_env)
+
+        recorded_cmds: list[list[str]] = []
+
+        def multi_round_runner(cmd: list[str], *, cwd=None, **_kwargs):
+            recorded_cmds.append(cmd)
+            wt_file = Path(str(cwd)) / "calc.py"
+            if len(recorded_cmds) == 1:
+                wt_file.write_text("def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n", encoding="utf-8")
+                return _cp(cmd, rc=0, stdout="已新增 sub 函数")
+            wt_file.write_text(
+                "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n\ndef mul(a, b):\n    return a * b\n",
+                encoding="utf-8",
+            )
+            return _cp(cmd, rc=0, stdout="已按审核意见补上 mul 函数")
+
+        wm = WorkerManager(
+            self.engine,
+            self._on_event,
+            allowed_dirs=[self.allowed],
+            auto_run_worktree=True,
+            runner=multi_round_runner,
+        )
+
+        # 第 1 轮：创建 worktree 并传 --session-id
+        job = wm.request_job("claude", str(repo), "新增 sub 函数并写单测")
+        self.assertTrue(bool(job["session_id"]))
+        asyncio.run(wm.run_job(job["id"]))
+        self.assertIn("--session-id", recorded_cmds[0])
+        self.assertIn(job["session_id"], recorded_cmds[0])
+
+        # 氢仔用 inspect_job_diff 审阅第 1 轮真实 diff
+        d1 = wm.inspect_job_diff(job["id"])
+        self.assertEqual(d1["rounds"], 1)
+        self.assertIn("def sub", d1["diff"])
+        with self.assertRaisesRegex(ValueError, "invalid_diff_path"):
+            wm.inspect_job_diff(job["id"], path="--all")
+
+        # 第 2 轮：同一 worktree + 同一 claude 会话（--resume）继续改
+        cont = wm.continue_job(job["id"], "顺便把 mul 也补上")
+        self.assertEqual(cont["rounds"], 2)
+        asyncio.run(wm.run_job(job["id"], prompt_override="顺便把 mul 也补上", is_followup=True))
+        self.assertIn("--resume", recorded_cmds[1])
+        self.assertIn(job["session_id"], recorded_cmds[1])
+
+        # 累计 diff 同时包含第 1 轮与第 2 轮改动
+        d2 = wm.inspect_job_diff(job["id"])
+        self.assertEqual(d2["rounds"], 2)
+        self.assertIn("def sub", d2["diff"])
+        self.assertIn("def mul", d2["diff"])
+
+        # 合并后两轮改动一起落入主分支 + 测试 /system/restart 接口
+        restarted: list[bool] = []
+        app = create_app(
+            engine=self.engine,
+            llm=None,
+            worker_manager=wm,
+            restart_fn=lambda: restarted.append(True),
+        )
+        client = TestClient(app)
+        m = client.post(f"/jobs/{job['id']}/merge")
+        self.assertEqual(m.status_code, 200)
+        self.assertEqual(m.json()["status"], "merged")
+        final_code = (repo / "calc.py").read_text(encoding="utf-8")
+        self.assertIn("def sub", final_code)
+        self.assertIn("def mul", final_code)
+
+        rs = client.post("/system/restart")
+        self.assertEqual(rs.status_code, 200)
+        self.assertTrue(rs.json()["restarting"])
+
 
 if __name__ == "__main__":
     unittest.main()

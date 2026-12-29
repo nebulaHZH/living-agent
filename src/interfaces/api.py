@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 import os
 from pathlib import Path
+import sys
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -85,6 +87,7 @@ def create_app(
     settings_path: Path | None = None,
     persona_path: Path | None = None,
     mind_stream_path: Path | None = None,
+    restart_fn: Callable[[], None] | None = None,
 ) -> FastAPI:
     """构建 FastAPI 应用；LLM 惰性初始化以便 /、/status、/settings、/jobs 和 /outbox 无需 API Key。"""
     target_engine = engine or get_engine()
@@ -430,6 +433,18 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/system/restart")
+    async def restart_system() -> dict[str, Any]:
+        """合并自身源码后由用户手动触发平滑重启（0.5s 后原地 execv）。"""
+        def _exec_restart() -> None:
+            if restart_fn is not None:
+                restart_fn()
+            else:
+                os.execv(sys.executable, [sys.executable, *sys.argv])
+
+        asyncio.get_running_loop().call_later(0.5, _exec_restart)
+        return {"restarting": True}
 
     @app.get("/persona")
     def get_persona() -> dict[str, Any]:

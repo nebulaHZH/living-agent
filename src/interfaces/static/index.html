@@ -1602,7 +1602,8 @@ async function loadJobs() {
     const title = document.createElement("span");
     title.style.fontSize = "12.5px";
     title.style.fontWeight = "600";
-    title.textContent = `#${j.id} ${j.agent}`;
+    const roundSuffix = j.rounds && j.rounds > 1 ? ` · 第 ${j.rounds} 轮` : "";
+    title.textContent = `#${j.id} ${j.agent}${roundSuffix}`;
     const pill = document.createElement("span");
     pill.className = meta.cls;
     pill.textContent = meta.label;
@@ -1660,6 +1661,22 @@ async function loadJobs() {
       };
       actions.appendChild(mergeBtn);
       actions.appendChild(discardBtn);
+      card.appendChild(actions);
+    }
+
+    if (j.status === "merged") {
+      const actions = document.createElement("div");
+      actions.className = "btn-grid";
+      const restartBtn = document.createElement("button");
+      restartBtn.className = "sec-btn";
+      restartBtn.textContent = "重启生效";
+      restartBtn.onclick = async () => {
+        try {
+          await api("/system/restart", { method: "POST" });
+          setToast("后端正在平滑重启，几秒后自动重连...");
+        } catch (err) { setToast(`重启失败：${err.message}`); }
+      };
+      actions.appendChild(restartBtn);
       card.appendChild(actions);
     }
 
