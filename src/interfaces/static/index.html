@@ -912,6 +912,50 @@
   .diff-code { padding: 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
   .diff-code.split-mid { border-right: 1px solid var(--border); }
   .diff-code.empty, .diff-ln.empty { background: #f4f3ee; }
+  .diff-selectable { cursor: pointer; }
+  .diff-selectable:hover { box-shadow: inset 0 0 0 999px rgba(43, 84, 126, 0.05); }
+  .diff-selected { box-shadow: inset 0 0 0 999px rgba(43, 84, 126, 0.13); }
+  .inline-comment-box {
+    margin: 4px 10px 6px;
+    padding: 8px 10px;
+    border-radius: 9px;
+    border: 1px solid #c5d6ee;
+    background: #f5f9ff;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-family: var(--sans);
+  }
+  .inline-comment-head { font-size: 11.5px; color: #2b547e; font-weight: 500; }
+  .inline-comment-box textarea {
+    width: 100%;
+    min-height: 46px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 6px 8px;
+    font-size: 12px;
+    background: #fff;
+    resize: vertical;
+    outline: none;
+  }
+  .inline-comment-box textarea:focus { border-color: #2b547e; }
+  .inline-comment-actions { display: flex; justify-content: flex-end; gap: 6px; }
+  .inline-comment-saved {
+    margin: 2px 10px 4px;
+    padding: 5px 9px;
+    border-radius: 7px;
+    border: 1px solid #d5e2f5;
+    background: #eef4fc;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    font-family: var(--sans);
+    font-size: 12px;
+    color: #1f3b5c;
+  }
+  .inline-comment-saved button { font-size: 13px; color: #6b7f99; padding: 0 3px; line-height: 1; }
+  .inline-comment-saved button:hover { color: #b71c1c; }
   .diff-meta-line {
     font-size: 11.5px;
     color: var(--subtle);
@@ -1282,6 +1326,7 @@
           <div class="diff-tree" id="diffFileList"></div>
           <div class="diff-viewer" id="diffViewer"></div>
         </div>
+        <button class="pri-btn hidden" id="btnInsertComments" type="button" style="width:100%;background:#2b547e;">填入对话框（0 条评论）</button>
         <div class="btn-grid">
           <button class="sec-btn" id="btnDiffDiscard" type="button">丢弃清理</button>
           <button class="pri-btn" id="btnDiffMerge" type="button">批准合并</button>
@@ -2101,6 +2146,136 @@ let reviewContext = null;
 let diffViewMode = "split"; // "split" (旧|新并排) | "unified" (单栏)
 let diffTreeCollapsed = false;
 let diffFullscreen = false;
+let reviewComments = [];
+let commentDraft = null; // { anchorIdx, startIdx, endIdx, file }
+let renderedDiffRows = []; // [{ file, lineNum, code, el }]
+let nextCommentId = 1;
+
+function updateInsertCommentsBtn() {
+  const btn = $("btnInsertComments");
+  if (!reviewComments.length) {
+    btn.classList.add("hidden");
+    return;
+  }
+  btn.textContent = `填入对话框（${reviewComments.length} 条代码评论）`;
+  btn.classList.remove("hidden");
+}
+
+function clearInlineCommentEditor() {
+  commentDraft = null;
+  document.querySelectorAll(".diff-selected").forEach((el) => el.classList.remove("diff-selected"));
+  document.querySelectorAll(".inline-comment-box").forEach((el) => el.remove());
+}
+
+function formatLineRange(startLine, endLine) {
+  if (!startLine && !endLine) return "";
+  return startLine === endLine ? `L${startLine}` : `L${startLine}-L${endLine}`;
+}
+
+function openInlineCommentBox(startIdx, endIdx) {
+  document.querySelectorAll(".diff-selected").forEach((el) => el.classList.remove("diff-selected"));
+  document.querySelectorAll(".inline-comment-box").forEach((el) => el.remove());
+
+  const slice = renderedDiffRows.slice(startIdx, endIdx + 1);
+  if (!slice.length) return;
+  for (const r of slice) r.el.classList.add("diff-selected");
+
+  const file = slice[0].file;
+  const nums = slice.map((r) => r.lineNum).filter((n) => typeof n === "number" && n > 0);
+  const startLine = nums.length ? Math.min(...nums) : 0;
+  const endLine = nums.length ? Math.max(...nums) : startLine;
+  const snippet = slice.map((r) => r.code).join("\n");
+
+  const box = document.createElement("div");
+  box.className = "inline-comment-box";
+  const head = document.createElement("div");
+  head.className = "inline-comment-head";
+  const rangeStr = formatLineRange(startLine, endLine);
+  head.textContent = `引用 ${file}${rangeStr ? ` ${rangeStr}` : ""}（Shift+点击其他行可扩展范围）`;
+
+  const ta = document.createElement("textarea");
+  ta.placeholder = "输入你对这段代码的疑问或修改意见（⌘/Ctrl+Enter 添加）...";
+
+  const actions = document.createElement("div");
+  actions.className = "inline-comment-actions";
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "sec-btn";
+  cancelBtn.textContent = "取消";
+  cancelBtn.onclick = clearInlineCommentEditor;
+
+  const addBtn = document.createElement("button");
+  addBtn.type = "button";
+  addBtn.className = "pri-btn";
+  addBtn.textContent = "添加评论";
+  const commit = () => {
+    const text = ta.value.trim();
+    if (!text) return;
+    reviewComments.push({
+      id: nextCommentId++,
+      file,
+      startLine,
+      endLine,
+      snippet,
+      comment: text,
+    });
+    clearInlineCommentEditor();
+    updateInsertCommentsBtn();
+    selectDiffTarget(selectedDiffFile);
+  };
+  addBtn.onclick = commit;
+  ta.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) {
+      ev.preventDefault();
+      commit();
+    } else if (ev.key === "Escape") {
+      clearInlineCommentEditor();
+    }
+  });
+
+  actions.append(cancelBtn, addBtn);
+  box.append(head, ta, actions);
+  slice[slice.length - 1].el.after(box);
+  ta.focus();
+}
+
+function handleDiffRowClick(idx, ev) {
+  const target = renderedDiffRows[idx];
+  if (!target) return;
+  if (ev.shiftKey && commentDraft && commentDraft.file === target.file) {
+    const s = Math.min(commentDraft.anchorIdx, idx);
+    const e = Math.max(commentDraft.anchorIdx, idx);
+    commentDraft = { anchorIdx: commentDraft.anchorIdx, startIdx: s, endIdx: e, file: target.file };
+    openInlineCommentBox(s, e);
+  } else {
+    commentDraft = { anchorIdx: idx, startIdx: idx, endIdx: idx, file: target.file };
+    openInlineCommentBox(idx, idx);
+  }
+}
+
+function appendSavedCommentsAfter(container, file, lineNum) {
+  if (!lineNum) return;
+  const matched = reviewComments.filter((c) => c.file === file && c.endLine === lineNum);
+  for (const c of matched) {
+    const item = document.createElement("div");
+    item.className = "inline-comment-saved";
+    const text = document.createElement("span");
+    const rangeStr = formatLineRange(c.startLine, c.endLine);
+    text.textContent = `${rangeStr ? `[${rangeStr}] ` : ""}${c.comment}`;
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.title = "删除该条评论";
+    delBtn.textContent = "×";
+    delBtn.onclick = (ev) => {
+      ev.stopPropagation();
+      reviewComments = reviewComments.filter((x) => x.id !== c.id);
+      updateInsertCommentsBtn();
+      selectDiffTarget(selectedDiffFile);
+    };
+    item.append(text, delBtn);
+    container.appendChild(item);
+  }
+}
 
 function setDiffFullscreen(enabled) {
   diffFullscreen = Boolean(enabled);
@@ -2136,6 +2311,9 @@ function closeSideDiff() {
   activeDiffJob = null;
   parsedDiffFiles = [];
   selectedDiffFile = "";
+  reviewComments = [];
+  clearInlineCommentEditor();
+  updateInsertCommentsBtn();
   setDiffFullscreen(false);
   setReviewContext(null, "");
   $("jobDiffView").classList.add("hidden");
@@ -2165,6 +2343,8 @@ function parseDiffByFile(rawDiff) {
 function renderSplitDiff(rawDiff) {
   const viewer = $("diffViewer");
   viewer.innerHTML = "";
+  renderedDiffRows = [];
+  commentDraft = null;
   const text = (rawDiff || "").trim();
   if (!text) {
     const empty = document.createElement("div");
@@ -2178,17 +2358,18 @@ function renderSplitDiff(rawDiff) {
   table.className = "diff-sbs-table";
   const head = document.createElement("div");
   head.className = "diff-sbs-head";
-  head.innerHTML = "<span></span><span>旧代码（修改前）</span><span></span><span>新代码（修改后）</span>";
+  head.innerHTML = "<span></span><span>旧代码（点击任意行可引用评论）</span><span></span><span>新代码（修改后）</span>";
   table.appendChild(head);
 
   const lines = text.split("\n");
+  let curFile = selectedDiffFile || "";
   let oldLn = 0;
   let newLn = 0;
   let i = 0;
 
   const appendPair = (lNum, lText, lCls, rNum, rText, rCls) => {
     const row = document.createElement("div");
-    row.className = "diff-sbs-row";
+    row.className = "diff-sbs-row diff-selectable";
     const c1 = document.createElement("span");
     c1.className = "diff-ln" + (lCls ? ` ${lCls}` : "");
     c1.textContent = lNum || "";
@@ -2202,16 +2383,24 @@ function renderSplitDiff(rawDiff) {
     c4.className = "diff-code" + (rCls ? ` ${rCls}` : "");
     c4.textContent = rText;
     row.append(c1, c2, c3, c4);
+
+    const anchorNum = rNum || lNum || 0;
+    const codeText = rText !== "" ? rText : lText;
+    const rowIdx = renderedDiffRows.length;
+    renderedDiffRows.push({ file: curFile, lineNum: anchorNum, code: codeText, el: row });
+    row.onclick = (ev) => handleDiffRowClick(rowIdx, ev);
     table.appendChild(row);
+    appendSavedCommentsAfter(table, curFile, anchorNum);
   };
 
   while (i < lines.length) {
     const line = lines[i];
     if (line.startsWith("diff --git ")) {
       const m = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
+      curFile = m ? m[2] : line;
       const hdr = document.createElement("div");
       hdr.className = "diff-file";
-      hdr.textContent = m ? m[2] : line;
+      hdr.textContent = curFile;
       table.appendChild(hdr);
       i += 1;
       continue;
@@ -2271,6 +2460,8 @@ function renderColoredDiff(rawDiff) {
   }
   const viewer = $("diffViewer");
   viewer.innerHTML = "";
+  renderedDiffRows = [];
+  commentDraft = null;
   const text = (rawDiff || "").trim();
   if (!text) {
     const empty = document.createElement("div");
@@ -2279,21 +2470,46 @@ function renderColoredDiff(rawDiff) {
     viewer.appendChild(empty);
     return;
   }
+  let curFile = selectedDiffFile || "";
+  let oldLn = 0;
+  let newLn = 0;
   for (const line of text.split("\n")) {
     const div = document.createElement("div");
     let cls = "diff-line";
-    if (line.startsWith("diff --git") || line.startsWith("+++ ") || line.startsWith("--- ")) {
+    let selectableNum = 0;
+    if (line.startsWith("diff --git ")) {
+      const m = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
+      curFile = m ? m[2] : line;
+      cls += " diff-file";
+    } else if (line.startsWith("+++ ") || line.startsWith("--- ")) {
       cls += " diff-file";
     } else if (line.startsWith("@@")) {
+      const hm = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      if (hm) {
+        oldLn = parseInt(hm[1], 10);
+        newLn = parseInt(hm[2], 10);
+      }
       cls += " diff-hunk";
     } else if (line.startsWith("+")) {
-      cls += " diff-add";
+      cls += " diff-add diff-selectable";
+      selectableNum = newLn++;
     } else if (line.startsWith("-")) {
-      cls += " diff-del";
+      cls += " diff-del diff-selectable";
+      selectableNum = oldLn++;
+    } else if (line.startsWith(" ")) {
+      cls += " diff-selectable";
+      oldLn += 1;
+      selectableNum = newLn++;
     }
     div.className = cls;
     div.textContent = line;
     viewer.appendChild(div);
+    if (selectableNum > 0) {
+      const rowIdx = renderedDiffRows.length;
+      renderedDiffRows.push({ file: curFile, lineNum: selectableNum, code: line.slice(1), el: div });
+      div.onclick = (ev) => handleDiffRowClick(rowIdx, ev);
+      appendSavedCommentsAfter(viewer, curFile, selectableNum);
+    }
   }
 }
 
@@ -2471,6 +2687,29 @@ $("btnToggleDiffMode").onclick = () => {
   selectDiffTarget(selectedDiffFile);
 };
 $("btnToggleDiffFull").onclick = () => setDiffFullscreen(!diffFullscreen);
+$("btnInsertComments").onclick = () => {
+  if (!reviewComments.length || !activeDiffJob) return;
+  const branchPart = activeDiffJob.branch_name ? `（${activeDiffJob.branch_name}）` : "";
+  const blocks = reviewComments.map((c, idx) => {
+    const rangeStr = formatLineRange(c.startLine, c.endLine);
+    const quoteLines = c.snippet
+      .split("\n")
+      .slice(0, 8)
+      .map((l) => `> ${l}`)
+      .join("\n");
+    return `${idx + 1}. \`${c.file}\`${rangeStr ? ` ${rangeStr}` : ""}\n${quoteLines}\n意见：${c.comment}`;
+  });
+  const summary = `关于任务 #${activeDiffJob.id}${branchPart} 的代码审阅意见：\n\n${blocks.join("\n\n")}\n`;
+  if (diffFullscreen) setDiffFullscreen(false);
+  const input = $("composerInput");
+  input.value = input.value.trim() ? `${input.value.trim()}\n\n${summary}` : summary;
+  reviewComments = [];
+  clearInlineCommentEditor();
+  updateInsertCommentsBtn();
+  selectDiffTarget(selectedDiffFile);
+  input.focus();
+  setToast("已将全部代码评论填入输入框，可补充总评后按回车发送给氢仔");
+};
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && diffFullscreen) setDiffFullscreen(false);
 });
