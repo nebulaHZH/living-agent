@@ -44,7 +44,7 @@ class MindLoop:
         *,
         debounce_seconds: float = 2.0,
         idle_think_minutes: float | None = None,
-        idle_think_range: tuple[float, float] = (4.0, 25.0),
+        idle_think_range: tuple[float, float] = (0.5, 20.0),
         heartbeat_interval_seconds: float = 15.0,
         sleep_hour: int = 3,
         history_limit: int = 12,
@@ -63,8 +63,8 @@ class MindLoop:
         self.debounce_seconds = debounce_seconds
         self.idle_think_minutes = float(idle_think_minutes) if idle_think_minutes is not None else None
         self.idle_think_range = (
-            max(1.0, float(idle_think_range[0])),
-            max(max(1.0, float(idle_think_range[0])), float(idle_think_range[1])),
+            max(0.1, float(idle_think_range[0])),
+            max(max(0.1, float(idle_think_range[0])), float(idle_think_range[1])),
         )
         self.heartbeat_interval_seconds = heartbeat_interval_seconds
         self.sleep_hour = sleep_hour
@@ -409,6 +409,7 @@ class MindLoop:
                     now=think_now,
                     urgent=urgent,
                     history_limit=self.history_limit,
+                    on_outbox=self._broadcast_outbox,
                 )
                 cons_res = service.consolidate_memories(now=current_time)
                 self.dirty = False
@@ -422,6 +423,7 @@ class MindLoop:
                 urgent=urgent,
                 min_cooldown_hours=self.proactive_cooldown_hours,
                 history_limit=self.history_limit,
+                on_outbox=self._broadcast_outbox,
             )
             if event.kind == "internal_think":
                 archived_res = service.archive_all_overflow(

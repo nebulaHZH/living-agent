@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 import random
@@ -229,6 +230,8 @@ class LivingAgentService:
         self,
         emotion: EmotionState,
         now: datetime,
+        *,
+        send_message_handler: Callable[..., dict[str, Any]] | None = None,
     ) -> tuple[list[ToolSpec], dict[str, ToolSpec]]:
         def _recall(query: str, limit: int = 5) -> list[dict[str, Any]]:
             return self._recall_and_apply(
@@ -322,6 +325,26 @@ class LivingAgentService:
                 handler=_emphasize,
             ),
         ]
+        if send_message_handler is not None:
+            builtins.append(
+                ToolSpec(
+                    name="send_message",
+                    description=(
+                        "立刻给对方发一条消息，且不会打断你手头继续干活。"
+                        "适合先回一句（如“行，我现在就去弄”）后紧接着调工具把活干完，干完再发一条报结果。"
+                    ),
+                    parameters={
+                        "type": "object",
+                        "properties": {
+                            "content": {"type": "string", "description": "要发给对方的自然口语消息正文"},
+                            "target_channel": {"type": "string", "description": "可选，留空默认当前对话渠道"},
+                            "target_session_id": {"type": "string", "description": "可选，留空默认当前会话"},
+                        },
+                        "required": ["content"],
+                    },
+                    handler=send_message_handler,
+                )
+            )
         all_tools = builtins + self.external_tools
         return all_tools, {t.name: t for t in all_tools}
 
@@ -330,12 +353,13 @@ class LivingAgentService:
         *,
         trigger_event: IncomingEvent | None = None,
         now: datetime | None = None,
-        max_steps: int = 8,
+        max_steps: int = 12,
         quiet_hours: tuple[int, int] = (23, 8),
         min_cooldown_hours: float = 4.0,
         max_unanswered: int = 2,
         urgent: bool = False,
         history_limit: int = 12,
+        on_outbox: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """单一意识流思考循环：可整理海马体、调用外部工具并经两级门控发往 Outbox。"""
         current_time = _utc_now(now)
@@ -373,13 +397,15 @@ class LivingAgentService:
             f"{persona_text}\n\n"
             "---\n"
             "现在你是【脑（决策阶段）】，只负责调用工具、整理记忆、更新状态和规划说话意图，不直接写完整长台词。\n"
+            "如果你答应了要立刻动手干某件活，可以先调 send_message 工具回对方一句，然后不中断继续调工具把活干完，干完再调 send_message 或在最后汇报；"
+            "若本轮已通过 send_message 把话说完，最后 JSON 填 should_send: false 即可自然结束。\n"
             "严禁在输出里出现系统术语（watcher/沙箱/唤醒/跨轮）。按需调工具后，只输出严格 JSON：\n"
             "{\n"
             '  "thought": "此刻心里真实的念头（仅自己知道）",\n'
             '  "curiosities": ["此刻心里惦记的 1~3 个问题或点子（不更新可省略）"],\n'
             '  "emotion_deltas": {"valence": -0.3~0.3, "arousal": -0.3~0.3, "energy": -0.3~0.3, "irritation": -0.3~0.3, "focus": -0.3~0.3},\n'
             '  "reason": "情绪变化原因（可选）",\n'
-            '  "should_send": true 或 false（不想开口就填 false）,\n'
+            '  "should_send": true 或 false（不想开口或已通过 send_message 说完就填 false）,\n'
             '  "act": "reply | tease | ask | deflect | report | explain | silent | initiate",\n'
             '  "topic": "接哪句话茬，或想提什么要点",\n'
             '  "length": "one_liner | short | normal | rant",\n'
@@ -438,7 +464,60 @@ class LivingAgentService:
             {"role": "user", "content": "\n".join(lines)},
         ]
 
-        tools, tool_map = self._build_think_tools(emotion, current_time)
+        tool_sent_outboxes: list[dict[str, Any]] = []
+
+        def _tool_send_message(
+            content: str,
+            target_channel: str = "",
+            target_session_id: str = "",
+        ) -> dict[str, Any]:
+            text = str(content or "").strip()
+            if not text:
+                return {"sent": False, "error": "empty_content"}
+            t_ch, t_sid = _normalize_target(target_channel, target_session_id, channel, session_id)
+            is_direct = (
+                trigger_event is not None
+                and trigger_event.kind == "message"
+                and trigger_event.source == "external"
+                and t_ch == trigger_event.channel
+                and t_sid == trigger_event.session_id
+            )
+            if not is_direct and not urgent:
+                quiet_now = now if (now is not None and now.tzinfo is not None) else datetime.now().astimezone()
+                allowed, reason_code = self.can_send_proactive(
+                    t_ch,
+                    t_sid,
+                    quiet_now,
+                    quiet_hours=quiet_hours,
+                    min_cooldown_hours=min_cooldown_hours,
+                    max_unanswered=max_unanswered,
+                )
+                if not allowed:
+                    return {"sent": False, "blocked_reason": reason_code}
+            out = self.outbox.enqueue(
+                channel=t_ch,
+                session_id=t_sid,
+                content=text,
+                is_proactive=not is_direct,
+                now=current_time,
+            )
+            self.messages.add_message(
+                session_id=f"{t_ch}:{t_sid}",
+                role="assistant",
+                content=text,
+                now=current_time,
+            )
+            item = _outbox_dict(out)
+            tool_sent_outboxes.append(item)
+            if on_outbox is not None:
+                on_outbox(item)
+            return {"sent": True, "outbox_id": out.id, "channel": t_ch, "session_id": t_sid}
+
+        tools, tool_map = self._build_think_tools(
+            emotion,
+            current_time,
+            send_message_handler=_tool_send_message,
+        )
 
         def _dispatch(name: str, args: dict[str, Any]) -> Any:
             spec = tool_map.get(name)
@@ -582,6 +661,7 @@ class LivingAgentService:
             "act": act,
             "bubbles": bubbles,
             "sent_outbox": sent_outbox,
+            "tool_sent_outboxes": tool_sent_outboxes,
             "delayed_bubbles": delayed_bubbles,
             "blocked_reason": blocked_reason,
             "next_check_minutes": next_check_minutes,

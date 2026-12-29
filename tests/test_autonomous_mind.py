@@ -431,12 +431,53 @@ class TestAutonomousMind(unittest.TestCase):
             self.engine,
             lambda: self.llm,
             idle_think_minutes=None,
-            idle_think_range=(4.0, 25.0),
+            idle_think_range=(0.5, 20.0),
             rng=random.Random(7),
         )
         samples = [loop._sample_idle_delay() for _ in range(5)]
-        self.assertTrue(all(4.0 <= v <= 25.0 for v in samples))
+        self.assertTrue(all(0.5 <= v <= 20.0 for v in samples))
         self.assertGreater(len(set(samples)), 1)
+
+    def test_send_message_tool_delivers_immediately_and_continues_working(self) -> None:
+        t0 = datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc)
+        work_steps: list[str] = []
+        pushed_live: list[dict[str, Any]] = []
+
+        ext_tool = ToolSpec(
+            name="create_branch",
+            description="mock 建分支写代码工具",
+            parameters={"type": "object", "properties": {"name": {"type": "string"}}},
+            handler=lambda name: (work_steps.append(name) or {"ok": True, "branch": name}),
+        )
+
+        with Session(self.engine) as session:
+            service = LivingAgentService(session, self.llm, external_tools=[ext_tool])
+            self.llm.scripted_tools = [
+                ("send_message", {"content": "行，我现在就开分支写。"}),
+                ("create_branch", {"name": "feat/pi-worker"}),
+                ("send_message", {"content": "搞定了，feat/pi-worker 分支和 MR 已提交。"}),
+            ]
+            self.llm.next_decision = {
+                "thought": "活干完也报备完了，自然收工",
+                "should_send": False,
+            }
+            res = service.think(
+                trigger_event=IncomingEvent("web", "default", "帮我对接 pi 并提 MR", created_at=t0),
+                now=t0,
+                on_outbox=pushed_live.append,
+            )
+
+            self.assertEqual(work_steps, ["feat/pi-worker"])
+            self.assertEqual(len(pushed_live), 2)
+            self.assertEqual(pushed_live[0]["content"], "行，我现在就开分支写。")
+            self.assertEqual(pushed_live[1]["content"], "搞定了，feat/pi-worker 分支和 MR 已提交。")
+            self.assertEqual(len(res["tool_sent_outboxes"]), 2)
+            self.assertIsNone(res["sent_outbox"])
+            msgs = MessageRepository(session).list_recent("web:default", limit=10)
+            self.assertEqual(
+                [m.content for m in msgs if m.role == "assistant"],
+                ["行，我现在就开分支写。", "搞定了，feat/pi-worker 分支和 MR 已提交。"],
+            )
 
 
 if __name__ == "__main__":
