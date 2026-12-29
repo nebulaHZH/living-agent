@@ -1,73 +1,84 @@
 # living-agent
 
-一个以「杏仁核（全局情绪体征）+ 海马体（记忆总结与遗忘缩短）」为核心的极简常驻生命体原型。
+一个以「杏仁核（全局情绪体征）+ 海马体（记忆总结与遗忘缩短）+ 连续意识流」为核心的常驻数字生命体原型，支持桌面端常驻、主动发消息、本地项目只读感知与隔离 Git Worktree 改代码。
 
-当前已落地 5 层 Agent 架构与本地 SQLite 版闭环原型（杏仁核 + 海马体向量召回 + 短期消息 + FastAPI HTTP 入口）。
+## 运行效果
+
+**主动记挂与按时追问**（前瞻定时唤醒 + 内心独白时间线 + 好奇心追踪）：
+
+![主动发消息与内心独白](docs/images/proactive-demo.jpg)
+
+**自然多气泡对话与实时意识流**（杏仁核情绪体征 + 多气泡延迟连发 + 本地代码仓库感知）：
+
+![多气泡对话与杏仁核情绪状态](docs/images/consciousness-demo.jpg)
+
+## 核心能力
+
+- **杏仁核与海马体闭环**：全局情绪体征（`valence` / `arousal` / `energy` / `irritation` / `focus`）随时间向心境基线指数衰减；海马体统一存储总结文档、余弦相似度向量召回、按留存度缩放情绪冲击，以及低留存记忆多轮渐进缩短（缩至 ≤20 字残影、永不硬删）。
+- **连续意识流与主动发声**：单一串行意识流调度（渠道初筛 + 防抖合批 + 零成本心跳），支持聊后 15 分钟回味、前瞻定时提醒、白天仿生随机起念、沙箱文件变动感知与每日睡眠整理，受防刷屏冷却与夜间静默约束。
+- **脑嘴拆分与多气泡表达**：脑（`think()`）负责工具调用、记忆更新与意图决策（可选单独配置 `brain_model`）；嘴（`speak()`）负责纯文本自然口语生成，支持按空行拆成 1~3 条气泡延迟连发。
+- **人格热加载与内心独白**：`data/persona.md` 每轮热读取，界面可直接编辑；右侧面板实时展示内心独白时间线与此刻惦记的好奇心。
+- **本地项目只读 + Git Worktree 隔离改代码**：页面设置白名单项目目录后，Agent 可直接只读查看代码与 Git 状态；改代码时自动在独立 `agent/job-<id>` 分支与 `.living-agent-worktrees/` 中派发 `claude` / `codex` 隔离执行，不碰宿主工作区，改完后在任务面板由人工一键「批准合并」或「丢弃清理」。
+- **桌面端常驻与系统通知**：内置 macOS / Windows 桌面端（`src.interfaces.desktop`），支持 WebSocket 实时推送、后台常驻与非前台系统弹窗通知。
 
 ## 目录结构
 
 ```text
 living-agent/
 ├── src/
-│   ├── domain/          # 领域与 SQLModel 表模型（EmotionState, Memory, Message, OutboxMessage, IncomingEvent）
-│   ├── storage/         # SQLite 引擎/WAL/建表（db.py）与 Repository（amygdala.py, hippocampus.py, message.py, outbox.py）
-│   ├── agent/           # OpenAI 兼容 LLM/Embedding 客户端与工具循环（llm.py）
-│   ├── services/        # 情绪记忆闭环（living.py）与单一意识流调度/心跳（mind.py）
-│   └── interfaces/      # FastAPI 薄层入口与 WebSocket 推送（api.py）
-├── tests/               # 领域逻辑、SQLite 存储与离线闭环/API 测试
+│   ├── domain/          # 领域与 SQLModel 表模型（EmotionState, Memory, Message, OutboxMessage, WorkerJob, IncomingEvent）
+│   ├── storage/         # SQLite 引擎/WAL/自动幂等迁移（db.py）与 Repository
+│   ├── agent/           # OpenAI 兼容客户端（llm.py）、人格与意识流（persona.py）、Docker 沙箱（sandbox.py）、本地项目只读工具（project_reader.py）
+│   ├── services/        # 情绪记忆闭环（living.py）、单一意识流调度（mind.py）、沙箱监听（watcher.py）、Worktree 派活引擎（worker.py）
+│   └── interfaces/      # FastAPI 入口（api.py）、单页对话台（static/index.html）、桌面端常驻 App（desktop.py）
+├── scripts/             # 20 场景拟人度对比评测脚本（eval_humanlike.py）
+├── tests/               # 领域逻辑、SQLite 存储、Worktree 隔离与离线闭环/API 测试
+├── docs/                # 设计文档与运行截图
 ├── AGENTS.md
 └── pyproject.toml
 ```
 
 单向依赖：`interfaces → services → agent & storage → domain`。
 
-## 当前数据表
-
-- `emotion_states`（杏仁核，全局单例 `id=1`）：生命体自身的当下情绪体征（`valence`、`arousal`）、长期心境基线（`mood_baseline`）与最近波动归因（`last_reason`），支持分维度指数衰减（`valence` 12h / `arousal` 2h）与冲击夹紧。
-- `memories`（海马体，统一记忆库）：事件/行动/感知总结文档（`topic`、`summary`、`tags`、`emotion_deltas`、`embedding`），支持留存度指数衰减、余弦相似度召回、按留存度缩放情绪冲击、回忆/强调强化，以及多轮渐进缩短（缩至 ≤20 字残影后停止缩短、永不硬删）。
-- `messages`（短期工作记忆）：持久化会话消息（`session_id`、`role`、`content`、`created_at`），多渠道入站按 `channel:session_id` 隔离，仅取最近 N 轮进 Prompt。
-- `outbox_messages`（统一发件箱）：持久化待发送/已送达消息（`channel`、`session_id`、`content`、`is_proactive`、`delivered`），支持原渠道回复、跨渠道主动触达与确认幂等。
-
-默认数据库路径为 `data/amygdala.db`（可通过环境变量 `DATABASE_URL` 覆盖，文件库启用 SQLite WAL 与 `busy_timeout=5000`）。
-
-## 环境变量
-
-- `OPENAI_API_KEY`：OpenAI 兼容 API Key（`/status` 无需配置）
-- `OPENAI_BASE_URL`（可选）：自定义兼容接口地址（如 DeepSeek、Qwen、Ollama、OneAPI）
-- `OPENAI_MODEL`（可选，默认 `gpt-4o-mini`）
-- `OPENAI_EMBEDDING_MODEL`（可选，默认 `text-embedding-3-small`）
-- `DATABASE_URL`（可选，默认 `sqlite:///data/amygdala.db`）
-- `ENABLE_SANDBOX`（可选，默认 `1`；设为 `0` 关闭默认 Docker 沙箱工具）
-- `SANDBOX_DIR`（可选，默认 `data/sandbox`，挂载到容器 `/workspace`）
-- `SANDBOX_CONTAINER`（可选，默认 `living-agent-sandbox`）
-- `SANDBOX_IMAGE`（可选，默认 `python:3.11-slim`）
-- `WORKER_ALLOWED_DIRS`（可选，逗号分隔白名单目录；默认仅 `data/sandbox`）
-
-## 可选：构建含 pandas/openpyxl 的沙箱镜像
-
-```bash
-docker build -f Dockerfile.sandbox -t living-agent-sandbox:data .
-export SANDBOX_IMAGE=living-agent-sandbox:data
-```
-
 ## 快速开始
 
 ```bash
 uv sync
 uv run python -m unittest discover -s tests -v
-uv run uvicorn src.interfaces.api:app --reload
+
+# 方式一：仅启动 Web 服务（默认 http://127.0.0.1:8000）
+uv run uvicorn src.interfaces.api:app --host 127.0.0.1 --port 8000
+
+# 方式二：启动桌面端常驻 App（内置窗口与系统通知）
+uv run python -m src.interfaces.desktop
 ```
 
-启动后直接打开浏览器访问 `http://127.0.0.1:8000` 即可使用内置单页 Web 对话台（多会话切换、普通对话/外部事件输入、实时杏仁核/海马体面板、沙箱文件拖放上传与下载）。后台 `SandboxWatcher` 会自动监听 `data/sandbox/` 的外部新增/修改文件并唤醒 Agent（自动抑制 Agent 自写文件）。
+启动后无需先配环境变量，直接点左下角 **「模型设置」** 即可完成全部配置并热生效：
+- 对话模型（主模型 / 可选决策模型）、Base URL、API Key（兼容 OpenAI / DeepSeek / Qwen / Ollama / OneAPI）
+- 独立向量模型、向量 Base URL 与向量 API Key（如硅基流动 `BAAI/bge-m3`）
+- 允许访问的本地项目目录（每行一个路径，热生效并同时约束只读工具与 Worktree 改代码白名单）
 
-核心接口：
+## 可选：构建含数据分析依赖的 Docker 沙箱镜像
+
+```bash
+docker build -f Dockerfile.sandbox -t living-agent-sandbox:data .
+SANDBOX_IMAGE=living-agent-sandbox:data uv run uvicorn src.interfaces.api:app --host 127.0.0.1 --port 8000
+```
+
+## 环境变量（均可选，优先读取页面配置）
+
+- `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_MODEL` / `OPENAI_BRAIN_MODEL`
+- `OPENAI_EMBEDDING_API_KEY` / `OPENAI_EMBEDDING_BASE_URL` / `OPENAI_EMBEDDING_MODEL`
+- `DATABASE_URL`（默认 `sqlite:///data/amygdala.db`，启用 WAL 与 `busy_timeout=5000`）
+- `ENABLE_SANDBOX`（默认 `1`；设为 `0` 关闭 Docker 沙箱）
+- `SANDBOX_DIR`（默认 `data/sandbox`）、`SANDBOX_CONTAINER`、`SANDBOX_IMAGE`
+- `WORKER_ALLOWED_DIRS`（逗号分隔白名单目录，页面未配置时生效）
+
+## 核心接口
+
 - 对话台与历史：`GET /`、`GET /sessions`、`GET /messages`
-- 统一入站与内省：`POST /inbox`（初筛 + 防抖合批 + 串行意识流，支持 `wait=true`）、`POST /think`、`POST /consolidate`、`GET /status`
+- 统一入站与内省：`POST /inbox`、`POST /think`、`POST /consolidate`、`GET /status`
 - 出站投递与推送：`GET /outbox`、`POST /outbox/{id}/ack`、`WS /ws`
+- 页面设置与人格：`GET/POST /settings`、`GET/POST /persona`
 - 沙箱文件收发：`GET /sandbox/files`、`POST /sandbox/upload?path=...`、`GET /sandbox/download?path=...`
-- 异步 Agent 委派与审批：`GET /jobs`、`POST /jobs/{id}/approve`、`POST /jobs/{id}/reject`（`claude -p` / `codex exec`，完成后结果自动回流 `/inbox`）
-
-## 后续演进
-
-- 接入微信 / QQ / 邮箱适配器（标准化为 `POST /inbox` 并消费 `outbox_messages`）
-- 按需向 `MindLoop(external_tools=...)` 注入受控的外部工具（代码、浏览器等）并配置沙箱权限
+- 隔离改代码与合并审批：`GET /jobs`、`POST /jobs/{id}/merge`、`POST /jobs/{id}/discard`、`POST /jobs/{id}/approve`、`POST /jobs/{id}/reject`
