@@ -11,6 +11,7 @@ import socket
 from typing import Any
 from urllib.parse import parse_qs, quote_plus, unquote, urlparse
 import urllib.request
+import xml.etree.ElementTree as ET
 
 from src.agent.llm import ToolSpec
 
@@ -158,6 +159,23 @@ def parse_ddg_results(raw_html: str, max_results: int) -> list[dict[str, str]]:
     return results
 
 
+def parse_bing_rss(raw_xml: str, max_results: int) -> list[dict[str, str]]:
+    try:
+        root = ET.fromstring(raw_xml)
+    except ET.ParseError:
+        return []
+    results: list[dict[str, str]] = []
+    for item in root.findall(".//item"):
+        title = (item.findtext("title") or "").strip()
+        url = (item.findtext("link") or "").strip()
+        snippet = _strip_tags(item.findtext("description") or "")
+        if title and url.startswith(("http://", "https://")):
+            results.append({"title": title, "url": url, "snippet": snippet})
+            if len(results) >= max_results:
+                break
+    return results
+
+
 def parse_bing_results(raw_html: str, max_results: int) -> list[dict[str, str]]:
     blocks = re.findall(r'<li[^>]*class="[^"]*b_algo[^"]*"[^>]*>(.*?)</li>', raw_html, flags=re.IGNORECASE | re.DOTALL)
     results: list[dict[str, str]] = []
@@ -215,8 +233,9 @@ class WebTools:
         errors: list[str] = []
 
         for engine, url, parser in (
+            ("bing_rss", f"https://cn.bing.com/search?q={quote_plus(q)}&format=rss", parse_bing_rss),
+            ("bing_rss_global", f"https://www.bing.com/search?q={quote_plus(q)}&format=rss", parse_bing_rss),
             ("duckduckgo", f"https://html.duckduckgo.com/html/?q={quote_plus(q)}", parse_ddg_results),
-            ("bing", f"https://www.bing.com/search?q={quote_plus(q)}", parse_bing_results),
         ):
             try:
                 _, body = self._fetcher(url, self.timeout_seconds)

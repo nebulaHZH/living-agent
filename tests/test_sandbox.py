@@ -194,10 +194,12 @@ class TestDockerSandbox(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_public_url(bad, resolve_dns=False)
 
-        ddg_html = (
-            '<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fgw">'
-            'API Gateway Guide</a>'
-            '<a class="result__snippet">Reverse proxy and rate limiting explained.</a>'
+        rss_xml = (
+            '<?xml version="1.0" encoding="utf-8"?><rss><channel><item>'
+            "<title>API Gateway Guide</title>"
+            "<link>https://example.com/gw</link>"
+            "<description>Reverse proxy and rate limiting explained.</description>"
+            "</item></channel></rss>"
         )
         page_html = (
             "<html><head><title>Gateway 101</title><style>body{color:red}</style></head>"
@@ -205,13 +207,13 @@ class TestDockerSandbox(unittest.TestCase):
         )
 
         def fake_fetch(url: str, timeout: int) -> tuple[str, str]:
-            if "duckduckgo.com" in url:
-                return "text/html", ddg_html
+            if "format=rss" in url:
+                return "application/xml", rss_xml
             return "text/html", page_html
 
         wt = WebTools(fetcher=fake_fetch, resolve_dns=False)
         sr = wt.web_search("api gateway", max_results=3)
-        self.assertEqual(sr["engine"], "duckduckgo")
+        self.assertEqual(sr["engine"], "bing_rss")
         self.assertEqual(sr["results"][0]["url"], "https://example.com/gw")
         self.assertIn("Reverse proxy", sr["results"][0]["snippet"])
 
