@@ -1218,7 +1218,7 @@
           <input class="field" id="senderInput" placeholder="发送者（可选）" />
           <input class="field" id="tagsInput" placeholder="标签，逗号分隔" />
           <label class="check-label">
-            <input type="checkbox" id="waitToggle" checked />
+            <input type="checkbox" id="waitToggle" />
             同步等待
           </label>
         </div>
@@ -1662,11 +1662,14 @@ async function loadMessages() {
     appendMessage(r.role === "assistant" ? "assistant" : "user", r.content, ts);
   }
   const pendings = pendingUserMsgs[key] || [];
-  const lastRow = rows.length ? rows[rows.length - 1] : null;
+  const confirmed = new Set(rows.filter((r) => r.role === "user").slice(-5).map((r) => r.content));
+  const remaining = [];
   for (const p of pendings) {
-    if (lastRow && lastRow.role === "user" && lastRow.content === p.content) continue;
+    if (confirmed.has(p.content)) continue;
+    remaining.push(p);
     appendMessage(p.role, p.content);
   }
+  pendingUserMsgs[key] = remaining;
   renderEmptyIfNeeded();
 }
 
@@ -2085,7 +2088,9 @@ async function sendCurrent() {
     } else {
       setToast("已排队，等待回复推送");
     }
-    pendingUserMsgs[key] = (pendingUserMsgs[key] || []).filter((x) => x.id !== pendingItem.id);
+    if (wait) {
+      pendingUserMsgs[key] = (pendingUserMsgs[key] || []).filter((x) => x.id !== pendingItem.id);
+    }
     await Promise.all([loadStatus(), loadSessions(), loadSandboxFiles(), loadJobs()]);
   } catch (err) {
     pendingUserMsgs[key] = (pendingUserMsgs[key] || []).filter((x) => x.id !== pendingItem.id);
