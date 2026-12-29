@@ -424,6 +424,20 @@ class TestAutonomousMind(unittest.TestCase):
         self.assertEqual(loop.wander_count_today, 2)
         self.assertEqual(loop.heartbeat_tick(t_day + timedelta(minutes=400)), [])
 
+    def test_dynamic_idle_delay_varies_without_fixed_minutes(self) -> None:
+        import random
+
+        loop = MindLoop(
+            self.engine,
+            lambda: self.llm,
+            idle_think_minutes=None,
+            idle_think_range=(4.0, 25.0),
+            rng=random.Random(7),
+        )
+        samples = [loop._sample_idle_delay() for _ in range(5)]
+        self.assertTrue(all(4.0 <= v <= 25.0 for v in samples))
+        self.assertGreater(len(set(samples)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

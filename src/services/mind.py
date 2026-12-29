@@ -43,7 +43,8 @@ class MindLoop:
         llm_factory: Callable[[], LLMClient],
         *,
         debounce_seconds: float = 2.0,
-        idle_think_minutes: float = 15.0,
+        idle_think_minutes: float | None = None,
+        idle_think_range: tuple[float, float] = (4.0, 25.0),
         heartbeat_interval_seconds: float = 15.0,
         sleep_hour: int = 3,
         history_limit: int = 12,
@@ -60,7 +61,11 @@ class MindLoop:
         self.engine = engine
         self.llm_factory = llm_factory
         self.debounce_seconds = debounce_seconds
-        self.idle_think_minutes = idle_think_minutes
+        self.idle_think_minutes = float(idle_think_minutes) if idle_think_minutes is not None else None
+        self.idle_think_range = (
+            max(1.0, float(idle_think_range[0])),
+            max(max(1.0, float(idle_think_range[0])), float(idle_think_range[1])),
+        )
         self.heartbeat_interval_seconds = heartbeat_interval_seconds
         self.sleep_hour = sleep_hour
         self.history_limit = max(1, int(history_limit))
@@ -76,6 +81,7 @@ class MindLoop:
 
         self.dirty = False
         self.last_active_at: datetime | None = None
+        self.next_idle_delay_minutes: float | None = None
         self.last_active_target: tuple[str, str] = ("web", "default")
         self.last_sleep_date: str = ""
         self.next_check_at: datetime | None = None
@@ -207,6 +213,7 @@ class MindLoop:
 
         self.dirty = True
         self.last_active_at = _utc_now(event.created_at)
+        self.next_idle_delay_minutes = self._sample_idle_delay()
 
         if event.kind == "message" and self.debounce_seconds > 0:
             loop = asyncio.get_running_loop()
@@ -270,8 +277,16 @@ class MindLoop:
 
         if self.dirty and self.last_active_at is not None:
             idle_minutes = (current_time - self.last_active_at).total_seconds() / 60.0
-            if idle_minutes >= self.idle_think_minutes:
+            target_delay = (
+                self.idle_think_minutes
+                if self.idle_think_minutes is not None
+                else (self.next_idle_delay_minutes if self.next_idle_delay_minutes is not None else self._sample_idle_delay())
+            )
+            if self.idle_think_minutes is None and self.next_idle_delay_minutes is None:
+                self.next_idle_delay_minutes = target_delay
+            if idle_minutes >= target_delay:
                 self.dirty = False
+                self.next_idle_delay_minutes = None
                 self._last_heartbeat_at = current_time
                 target_ch, target_sid = self.last_active_target
                 self._enqueue(
@@ -330,6 +345,19 @@ class MindLoop:
                         scheduled.append("spontaneous_think")
 
         return scheduled
+
+    def _sample_idle_delay(self) -> float:
+        """按当前唤醒度与好奇心动态生成聊完后的自然回味时长（不固定死时间）。"""
+        if self.idle_think_minutes is not None:
+            return self.idle_think_minutes
+        low, high = self.idle_think_range
+        arousal, curiosity_count = self._read_drive_signals()
+        # 兴奋度越高、心里惦记的好奇心越多，越快自然回味；平静无事时拉长
+        drive = min(1.0, max(0.0, 0.55 * arousal + 0.15 * curiosity_count))
+        center = high - drive * (high - low)
+        jitter = (high - low) * 0.25
+        sampled = self._rng.uniform(max(low, center - jitter), min(high, center + jitter))
+        return round(sampled, 2)
 
     def _read_drive_signals(self) -> tuple[float, int]:
         """零 LLM 成本读取当前唤醒度与好奇心条数，驱动自然起念速率。"""
@@ -406,6 +434,7 @@ class MindLoop:
             elif event.source == "external" and event.kind in {"message", "event"}:
                 self.dirty = True
                 self.last_active_at = current_time
+                self.next_idle_delay_minutes = self._sample_idle_delay()
                 self.wander_impulse = 0.0
                 if event.channel != "sandbox":
                     self.last_active_target = (event.channel, event.session_id)
