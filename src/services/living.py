@@ -607,28 +607,19 @@ class LivingAgentService:
         raw_cue = decision.get("memory_cue")
         memory_cue = str(raw_cue).strip() if isinstance(raw_cue, str) and raw_cue.strip() else ""
 
-        if is_work_mode:
-            mouth_system = (
-                f"{persona_text}\n\n"
-                "---\n"
-                "直接输出你要发给对方的话（不要 JSON、不要解释自己为什么这么说）。\n"
-                "这是讲解/汇报场景：先用一两句大白话给出结论，再用简洁清晰的 Markdown（分段、要点列表、加粗、必要时代码块）讲清楚重点。\n"
-                "说人话，不要堆砌一长串内部变量名、函数签名或逐行行号（除非对方明确追问具体哪一行），让对方扫一眼就看懂。"
-            )
-        else:
-            mouth_system = (
-                f"{persona_text}\n\n"
-                "---\n"
-                "直接输出你要发给对方的话（不要 JSON、不要解释自己为什么这么说）。\n"
-                "如果来劲想连发两三条短消息，用空行隔开（最多 3 条）。"
-            )
+        mouth_system = (
+            f"{persona_text}\n\n"
+            "---\n"
+            "直接输出你要发给对方的话（不要 JSON）。"
+            + ("" if is_work_mode else "想分两三条短消息连发时用空行隔开（最多 3 条）。")
+        )
         intent_lines = [f"怎么回：act={act}，篇幅={length}"]
         if tone:
             intent_lines.append(f"状态感觉：{tone}")
         if topic:
             intent_lines.append(f"想接的点：{topic}")
         if facts:
-            intent_lines.append(f"要传达的核心事实（提炼重点说人话，别堆行号和琐碎变量名）：{facts}")
+            intent_lines.append(f"参考事实：{facts}")
         elif memory_cue and not is_work_mode and self._rng.random() < 0.4:
             # 闲聊时按 40% 概率带一点模糊熟悉感，避免每轮都刻意炫耀记性
             intent_lines.append(f"脑子里飘过的一点模糊熟悉感（不用硬提）：{memory_cue}")
