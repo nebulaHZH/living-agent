@@ -336,6 +336,37 @@ class WorkerManager:
             "truncated": len(raw_diff) > limit,
         }
 
+    def read_job_file(self, job_id: int, path: str, max_chars: int = 40000) -> dict[str, Any]:
+        """读取指定任务隔离 worktree 内的完整源码文件（只读、防越界）。"""
+        clean_path = (path or "").strip()
+        if not clean_path or clean_path.startswith("-") or ".." in Path(clean_path).parts:
+            raise ValueError("invalid_file_path")
+        with Session(self.engine) as session:
+            job = WorkerJobRepository(session).get_job(int(job_id))
+            if job is None:
+                raise KeyError("job_not_found")
+            wt_str = job.worktree_path
+        if not wt_str or not Path(wt_str).is_dir():
+            raise ValueError("worktree_not_available")
+        wt_root = Path(wt_str).resolve()
+        target = (wt_root / clean_path).resolve()
+        if target != wt_root and wt_root not in target.parents:
+            raise ValueError("path_not_allowed")
+        if not target.is_file():
+            raise ValueError("file_not_found")
+        name_lower = target.name.lower()
+        if name_lower in {".env", "llm_config.json", "id_rsa", "id_ed25519"} or name_lower.startswith(".env.") or ".git" in target.parts:
+            raise ValueError("sensitive_file_blocked")
+        text = target.read_text(encoding="utf-8", errors="replace")
+        limit = max(1000, min(int(max_chars), 100000))
+        return {
+            "job_id": int(job_id),
+            "path": clean_path,
+            "total_lines": len(text.splitlines()),
+            "content": text[:limit],
+            "truncated": len(text) > limit,
+        }
+
     def list_jobs(self, *, limit: int = 20, status: str | None = None) -> list[dict[str, Any]]:
         with Session(self.engine) as session:
             rows = WorkerJobRepository(session).list_jobs(limit=limit, status=status)

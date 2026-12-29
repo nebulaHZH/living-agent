@@ -414,6 +414,19 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    @app.get("/jobs/{job_id}/file")
+    def get_job_file(
+        job_id: int,
+        path: str,
+        max_chars: int = Query(default=40000, ge=1000, le=100000),
+    ) -> dict[str, Any]:
+        try:
+            return workers.read_job_file(job_id, path=path, max_chars=max_chars)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     @app.post("/jobs/{job_id}/continue")
     def continue_job(job_id: int, body: ContinueJobRequest) -> dict[str, Any]:
         try:

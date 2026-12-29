@@ -290,10 +290,15 @@ class TestWorkerManager(unittest.TestCase):
             restart_fn=lambda: restarted.append(True),
         )
         client = TestClient(app)
-        # HTTP 查看完整 diff 与继续协作接口
+        # HTTP 查看完整 diff、读取完整原文件与路径越界拦截
         diff_resp = client.get(f"/jobs/{job['id']}/diff")
         self.assertEqual(diff_resp.status_code, 200)
         self.assertIn("def mul", diff_resp.json()["diff"])
+
+        file_resp = client.get(f"/jobs/{job['id']}/file", params={"path": "calc.py"})
+        self.assertEqual(file_resp.status_code, 200)
+        self.assertIn("def mul", file_resp.json()["content"])
+        self.assertEqual(client.get(f"/jobs/{job['id']}/file", params={"path": "../outside"}).status_code, 409)
 
         m = client.post(f"/jobs/{job['id']}/merge")
         self.assertEqual(m.status_code, 200)

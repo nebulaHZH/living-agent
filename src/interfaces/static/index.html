@@ -901,15 +901,27 @@
     grid-template-columns: 34px minmax(0, 1fr) 34px minmax(0, 1fr);
     border-bottom: 1px solid rgba(0, 0, 0, 0.03);
   }
+  .diff-full-row {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr);
+    border-bottom: 1px solid rgba(0, 0, 0, 0.03);
+  }
   .diff-ln {
     padding: 0 5px;
     text-align: right;
     color: var(--subtle);
     user-select: none;
+    cursor: row-resize;
     background: rgba(0, 0, 0, 0.02);
     border-right: 1px solid rgba(0, 0, 0, 0.05);
   }
-  .diff-code { padding: 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+  .diff-ln:hover { background: rgba(43, 84, 126, 0.12); color: #2b547e; }
+  .diff-code { padding: 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; user-select: text; }
+  .hl-kw { color: #7c3aed; font-weight: 500; }
+  .hl-str { color: #0f766e; }
+  .hl-com { color: #8c897f; font-style: italic; }
+  .hl-num { color: #b45309; }
+  .hl-dec { color: #0369a1; }
   .diff-code.split-mid { border-right: 1px solid var(--border); }
   .diff-code.empty, .diff-ln.empty { background: #f4f3ee; }
   .diff-selectable { cursor: pointer; }
@@ -1317,6 +1329,7 @@
             <span id="diffModalTitle" style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">代码 Diff</span>
           </div>
           <div class="diff-toolbar-group">
+            <button class="icon-btn" id="btnToggleFullFile" type="button">看完整文件</button>
             <button class="icon-btn" id="btnToggleDiffMode" type="button">切换单栏</button>
             <button class="icon-btn" id="btnToggleDiffFull" type="button">全屏</button>
           </div>
@@ -2143,12 +2156,14 @@ let activeDiffJob = null;
 let parsedDiffFiles = [];
 let selectedDiffFile = "";
 let reviewContext = null;
-let diffViewMode = "split"; // "split" (旧|新并排) | "unified" (单栏)
+let diffViewMode = "split"; // "split" (旧|新并排) | "unified" (单栏) | "full" (完整原文件)
+let lastDiffMode = "split";
 let diffTreeCollapsed = false;
 let diffFullscreen = false;
 let reviewComments = [];
 let commentDraft = null; // { anchorIdx, startIdx, endIdx, file }
 let renderedDiffRows = []; // [{ file, lineNum, code, el }]
+let dragSelectingLines = false;
 let nextCommentId = 1;
 
 function updateInsertCommentsBtn() {
@@ -2238,6 +2253,60 @@ function openInlineCommentBox(startIdx, endIdx) {
   slice[slice.length - 1].el.after(box);
   ta.focus();
 }
+
+function highlightRowRange(startIdx, endIdx) {
+  document.querySelectorAll(".diff-selected").forEach((el) => el.classList.remove("diff-selected"));
+  for (let i = startIdx; i <= endIdx; i += 1) {
+    if (renderedDiffRows[i]) renderedDiffRows[i].el.classList.add("diff-selected");
+  }
+}
+
+function bindLineSelection(rowIdx, rowEl, gutterEls) {
+  const startDrag = (ev) => {
+    if (ev.button !== 0) return;
+    const target = renderedDiffRows[rowIdx];
+    if (!target) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (ev.shiftKey && commentDraft && commentDraft.file === target.file) {
+      const s = Math.min(commentDraft.anchorIdx, rowIdx);
+      const e = Math.max(commentDraft.anchorIdx, rowIdx);
+      commentDraft = { anchorIdx: commentDraft.anchorIdx, startIdx: s, endIdx: e, file: target.file };
+      openInlineCommentBox(s, e);
+      return;
+    }
+    dragSelectingLines = true;
+    commentDraft = { anchorIdx: rowIdx, startIdx: rowIdx, endIdx: rowIdx, file: target.file };
+    document.querySelectorAll(".inline-comment-box").forEach((el) => el.remove());
+    highlightRowRange(rowIdx, rowIdx);
+  };
+  for (const g of gutterEls) {
+    g.addEventListener("mousedown", startDrag);
+  }
+  rowEl.addEventListener("mouseenter", () => {
+    if (!dragSelectingLines || !commentDraft) return;
+    const target = renderedDiffRows[rowIdx];
+    if (!target || target.file !== commentDraft.file) return;
+    commentDraft.startIdx = Math.min(commentDraft.anchorIdx, rowIdx);
+    commentDraft.endIdx = Math.max(commentDraft.anchorIdx, rowIdx);
+    highlightRowRange(commentDraft.startIdx, commentDraft.endIdx);
+  });
+  rowEl.addEventListener("click", (ev) => {
+    if (dragSelectingLines) return;
+    // 如果用户在代码上拖选了文字准备复制，不弹出评论框
+    const sel = window.getSelection ? String(window.getSelection() || "") : "";
+    if (sel.trim()) return;
+    handleDiffRowClick(rowIdx, ev);
+  });
+}
+
+window.addEventListener("mouseup", () => {
+  if (!dragSelectingLines) return;
+  dragSelectingLines = false;
+  if (commentDraft) {
+    openInlineCommentBox(commentDraft.startIdx, commentDraft.endIdx);
+  }
+});
 
 function handleDiffRowClick(idx, ev) {
   const target = renderedDiffRows[idx];
@@ -2340,6 +2409,28 @@ function parseDiffByFile(rawDiff) {
   });
 }
 
+function highlightCodeHTML(raw) {
+  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  if (!raw) return "";
+  const tokenRe = /(#.*$|\/\/.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|@[A-Za-z_]\w*|\b(?:def|class|return|import|from|as|if|elif|else|for|while|in|not|and|or|try|except|finally|with|async|await|yield|raise|pass|break|continue|lambda|True|False|None|const|let|var|function|export|default|new|null|true|false|func|package|type|struct|interface|go|defer|range|switch|case|select)\b|\b\d+(?:\.\d+)?\b)/gm;
+  let out = "";
+  let last = 0;
+  for (const m of raw.matchAll(tokenRe)) {
+    const idx = m.index || 0;
+    out += esc(raw.slice(last, idx));
+    const tok = m[0];
+    let cls = "hl-kw";
+    if (tok.startsWith("#") || tok.startsWith("//")) cls = "hl-com";
+    else if (tok.startsWith('"') || tok.startsWith("'")) cls = "hl-str";
+    else if (tok.startsWith("@")) cls = "hl-dec";
+    else if (/^\d/.test(tok)) cls = "hl-num";
+    out += `<span class="${cls}">${esc(tok)}</span>`;
+    last = idx + tok.length;
+  }
+  out += esc(raw.slice(last));
+  return out;
+}
+
 function renderSplitDiff(rawDiff) {
   const viewer = $("diffViewer");
   viewer.innerHTML = "";
@@ -2375,20 +2466,20 @@ function renderSplitDiff(rawDiff) {
     c1.textContent = lNum || "";
     const c2 = document.createElement("span");
     c2.className = "diff-code split-mid" + (lCls ? ` ${lCls}` : "");
-    c2.textContent = lText;
+    c2.innerHTML = highlightCodeHTML(lText);
     const c3 = document.createElement("span");
     c3.className = "diff-ln" + (rCls ? ` ${rCls}` : "");
     c3.textContent = rNum || "";
     const c4 = document.createElement("span");
     c4.className = "diff-code" + (rCls ? ` ${rCls}` : "");
-    c4.textContent = rText;
+    c4.innerHTML = highlightCodeHTML(rText);
     row.append(c1, c2, c3, c4);
 
     const anchorNum = rNum || lNum || 0;
     const codeText = rText !== "" ? rText : lText;
     const rowIdx = renderedDiffRows.length;
     renderedDiffRows.push({ file: curFile, lineNum: anchorNum, code: codeText, el: row });
-    row.onclick = (ev) => handleDiffRowClick(rowIdx, ev);
+    bindLineSelection(rowIdx, row, [c1, c3]);
     table.appendChild(row);
     appendSavedCommentsAfter(table, curFile, anchorNum);
   };
@@ -2502,12 +2593,17 @@ function renderColoredDiff(rawDiff) {
       selectableNum = newLn++;
     }
     div.className = cls;
-    div.textContent = line;
+    if (selectableNum > 0) {
+      const prefix = line.slice(0, 1);
+      div.innerHTML = `<span>${prefix}</span>${highlightCodeHTML(line.slice(1))}`;
+    } else {
+      div.textContent = line;
+    }
     viewer.appendChild(div);
     if (selectableNum > 0) {
       const rowIdx = renderedDiffRows.length;
       renderedDiffRows.push({ file: curFile, lineNum: selectableNum, code: line.slice(1), el: div });
-      div.onclick = (ev) => handleDiffRowClick(rowIdx, ev);
+      bindLineSelection(rowIdx, div, [div]);
       appendSavedCommentsAfter(viewer, curFile, selectableNum);
     }
   }
@@ -2555,10 +2651,69 @@ function buildFileTree(files) {
   return compact(root);
 }
 
+async function renderFullFileView(filePath) {
+  const viewer = $("diffViewer");
+  viewer.innerHTML = "";
+  renderedDiffRows = [];
+  commentDraft = null;
+  if (!activeDiffJob || !filePath) {
+    const empty = document.createElement("div");
+    empty.className = "diff-line";
+    empty.textContent = "请先在左侧文件树选择一个具体文件以查看完整源码。";
+    viewer.appendChild(empty);
+    return;
+  }
+  const loading = document.createElement("div");
+  loading.className = "diff-line";
+  loading.textContent = `正在加载完整文件 ${filePath}...`;
+  viewer.appendChild(loading);
+  try {
+    const data = await api(`/jobs/${activeDiffJob.id}/file?path=${encodeURIComponent(filePath)}`);
+    viewer.innerHTML = "";
+    const hdr = document.createElement("div");
+    hdr.className = "diff-file";
+    hdr.textContent = `${data.path}（完整源码 · 共 ${data.total_lines} 行，按住行号可拖选多行引用评论${data.truncated ? " · 已截断" : ""}）`;
+    viewer.appendChild(hdr);
+    const lines = (data.content || "").split("\n");
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const ln = idx + 1;
+      const row = document.createElement("div");
+      row.className = "diff-full-row diff-selectable";
+      const c1 = document.createElement("span");
+      c1.className = "diff-ln";
+      c1.textContent = String(ln);
+      const c2 = document.createElement("span");
+      c2.className = "diff-code";
+      c2.innerHTML = highlightCodeHTML(lines[idx]);
+      row.append(c1, c2);
+      const rowIdx = renderedDiffRows.length;
+      renderedDiffRows.push({ file: filePath, lineNum: ln, code: lines[idx], el: row });
+      bindLineSelection(rowIdx, row, [c1]);
+      viewer.appendChild(row);
+      appendSavedCommentsAfter(viewer, filePath, ln);
+    }
+  } catch (err) {
+    viewer.innerHTML = "";
+    const errEl = document.createElement("div");
+    errEl.className = "diff-line";
+    errEl.textContent = `无法读取文件：${err.message}`;
+    viewer.appendChild(errEl);
+  }
+}
+
 function selectDiffTarget(filePath) {
   selectedDiffFile = filePath;
   setReviewContext(activeDiffJob, filePath);
   renderDiffFileList();
+  if (diffViewMode === "full") {
+    if (!filePath && parsedDiffFiles.length) {
+      selectedDiffFile = parsedDiffFiles[0].path;
+      setReviewContext(activeDiffJob, selectedDiffFile);
+      renderDiffFileList();
+    }
+    renderFullFileView(selectedDiffFile);
+    return;
+  }
   if (!filePath) {
     renderColoredDiff(parsedDiffFiles.map((f) => f.raw).join("\n"));
   } else {
@@ -2681,8 +2836,24 @@ $("btnToggleDiffTree").onclick = () => {
   $("diffFileList").classList.toggle("collapsed", diffTreeCollapsed);
   $("btnToggleDiffTree").textContent = diffTreeCollapsed ? "展开文件树" : "收起文件树";
 };
+$("btnToggleFullFile").onclick = () => {
+  if (diffViewMode === "full") {
+    diffViewMode = lastDiffMode;
+    $("btnToggleFullFile").textContent = "看完整文件";
+  } else {
+    lastDiffMode = diffViewMode;
+    diffViewMode = "full";
+    $("btnToggleFullFile").textContent = "返回 Diff";
+  }
+  selectDiffTarget(selectedDiffFile);
+};
 $("btnToggleDiffMode").onclick = () => {
+  if (diffViewMode === "full") {
+    diffViewMode = lastDiffMode;
+    $("btnToggleFullFile").textContent = "看完整文件";
+  }
   diffViewMode = diffViewMode === "split" ? "unified" : "split";
+  lastDiffMode = diffViewMode;
   $("btnToggleDiffMode").textContent = diffViewMode === "split" ? "切换单栏" : "切换并排";
   selectDiffTarget(selectedDiffFile);
 };

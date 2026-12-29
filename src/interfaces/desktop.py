@@ -248,6 +248,7 @@ class DesktopCompanionApp:
             width=1320,
             height=840,
             min_size=(980, 660),
+            text_select=True,
         )
         self.window.events.closing += self._on_window_closing
         self.window.events.shown += lambda: threading.Thread(target=_apply_window_icon, daemon=True).start()
