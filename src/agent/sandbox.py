@@ -30,7 +30,7 @@ def _to_text(value: str | bytes | None) -> str:
 
 
 class DockerSandbox:
-    """挂载宿主机目录到常驻断网 Docker 容器，提供文件 3 件套与 Python 执行。"""
+    """挂载宿主机目录到常驻 Docker 容器，提供文件 3 件套与 Python 执行。"""
 
     def __init__(
         self,
@@ -38,6 +38,8 @@ class DockerSandbox:
         root_dir: str | Path = DEFAULT_SANDBOX_DIR,
         container_name: str = "living-agent-sandbox",
         image: str = "python:3.11-slim",
+        network_mode: str = "bridge",
+        proxy_url: str = "",
         memory_limit: str = "512m",
         cpu_limit: str = "1",
         pids_limit: int = 64,
@@ -49,6 +51,8 @@ class DockerSandbox:
         self.root_dir = Path(root_dir)
         self.container_name = container_name
         self.image = image
+        self.network_mode = (network_mode or "bridge").strip()
+        self.proxy_url = (proxy_url or "").strip()
         self.memory_limit = memory_limit
         self.cpu_limit = cpu_limit
         self.pids_limit = pids_limit
@@ -62,7 +66,15 @@ class DockerSandbox:
         root_dir = os.getenv("SANDBOX_DIR", "").strip() or DEFAULT_SANDBOX_DIR
         container = os.getenv("SANDBOX_CONTAINER", "").strip() or "living-agent-sandbox"
         image = os.getenv("SANDBOX_IMAGE", "").strip() or "python:3.11-slim"
-        return cls(root_dir=root_dir, container_name=container, image=image)
+        network_mode = os.getenv("SANDBOX_NETWORK", "bridge").strip() or "bridge"
+        proxy_url = os.getenv("SANDBOX_PROXY", "").strip()
+        return cls(
+            root_dir=root_dir,
+            container_name=container,
+            image=image,
+            network_mode=network_mode,
+            proxy_url=proxy_url,
+        )
 
     def _resolve(self, rel_path: str) -> Path:
         self.root_dir.mkdir(parents=True, exist_ok=True)
@@ -177,23 +189,31 @@ class DockerSandbox:
     def ensure_running(self) -> None:
         self.root_dir.mkdir(parents=True, exist_ok=True)
         inspect_res = self._run_cmd(
-            ["docker", "inspect", "-f", "{{.State.Running}}", self.container_name],
+            ["docker", "inspect", "-f", "{{.State.Running}}|{{.HostConfig.NetworkMode}}", self.container_name],
             timeout=10,
         )
         if inspect_res.returncode == 0:
-            state = (inspect_res.stdout or "").strip().lower()
-            if state == "true":
-                return
-            if state == "false":
-                start_res = self._run_cmd(["docker", "start", self.container_name], timeout=20)
-                if start_res.returncode != 0:
-                    err = (start_res.stderr or start_res.stdout or "failed_to_start").strip()
-                    raise RuntimeError(f"docker_start_failed: {err}")
-                return
+            raw_state = (inspect_res.stdout or "").strip()
+            parts = raw_state.split("|", 1)
+            state = parts[0].strip().lower()
+            existing_net = parts[1].strip() if len(parts) > 1 else ""
+            # 若已有容器的网络模式与当前期望不一致，删除并按新模式重建（宿主机 /workspace 数据保留）
+            if existing_net and existing_net != self.network_mode:
+                self._run_cmd(["docker", "rm", "-f", self.container_name], timeout=20)
+            else:
+                if state == "true":
+                    return
+                if state == "false":
+                    start_res = self._run_cmd(["docker", "start", self.container_name], timeout=20)
+                    if start_res.returncode != 0:
+                        err = (start_res.stderr or start_res.stdout or "failed_to_start").strip()
+                        raise RuntimeError(f"docker_start_failed: {err}")
+                    return
 
-        err = (inspect_res.stderr or inspect_res.stdout or "").strip()
-        if "no such object" not in err.lower() and "not found" not in err.lower():
-            raise RuntimeError(f"docker_unavailable: {err}")
+        else:
+            err = (inspect_res.stderr or inspect_res.stdout or "").strip()
+            if "no such object" not in err.lower() and "not found" not in err.lower():
+                raise RuntimeError(f"docker_unavailable: {err}")
 
         root = str(self.root_dir.resolve())
         run_cmd = [
@@ -203,7 +223,7 @@ class DockerSandbox:
             "--name",
             self.container_name,
             "--network",
-            "none",
+            self.network_mode,
             "--memory",
             self.memory_limit,
             "--cpus",
@@ -218,10 +238,21 @@ class DockerSandbox:
             "/workspace",
             "-v",
             f"{root}:/workspace",
-            self.image,
-            "sleep",
-            "infinity",
         ]
+        if self.proxy_url:
+            run_cmd.extend(
+                [
+                    "--add-host",
+                    "host.docker.internal:host-gateway",
+                    "-e",
+                    f"HTTP_PROXY={self.proxy_url}",
+                    "-e",
+                    f"HTTPS_PROXY={self.proxy_url}",
+                    "-e",
+                    "NO_PROXY=localhost,127.0.0.1,.local",
+                ]
+            )
+        run_cmd.extend([self.image, "sleep", "infinity"])
         run_res = self._run_cmd(run_cmd, timeout=60)
         if run_res.returncode != 0:
             run_err = (run_res.stderr or run_res.stdout or "failed_to_run").strip()

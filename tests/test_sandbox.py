@@ -12,6 +12,7 @@ from sqlmodel import Session
 
 from src.agent.llm import ToolDispatcher, ToolSpec
 from src.agent.sandbox import DockerSandbox
+from src.agent.web_tools import WebTools, validate_public_url
 from src.domain.event import IncomingEvent
 from src.services.living import LivingAgentService
 from src.storage.db import create_db_engine, init_db
@@ -76,13 +77,33 @@ class TestDockerSandbox(unittest.TestCase):
         self.assertTrue(res["truncated"])
         self.assertFalse(res["timed_out"])
 
-        # 验证 docker run 含全部硬隔离参数
+        # 验证 docker run 含全部硬隔离参数（默认 bridge 联网）
         run_cmd = calls[1][0]
-        for flag in ("--network", "none", "--memory", "512m", "--cpus", "1", "--pids-limit", "64", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"):
+        for flag in ("--network", "bridge", "--memory", "512m", "--cpus", "1", "--pids-limit", "64", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"):
             self.assertIn(flag, run_cmd)
         # 超时上限封顶为 60s
         self.assertEqual(calls[2][2], 60)
         self.assertEqual(calls[2][1], "print('hi')")
+
+        # 旧容器网络模式不匹配时自动删除并按新模式 + 代理重建
+        recreate_calls: list[list[str]] = []
+
+        def mismatch_runner(cmd: list[str], **_kwargs):
+            recreate_calls.append(cmd)
+            if cmd[:2] == ["docker", "inspect"]:
+                return _cp(cmd, rc=0, stdout="true|none\n")
+            return _cp(cmd, rc=0, stdout="ok")
+
+        sb_proxy = DockerSandbox(
+            root_dir=self.root,
+            network_mode="bridge",
+            proxy_url="http://host.docker.internal:12450",
+            runner=mismatch_runner,
+        )
+        sb_proxy.ensure_running()
+        self.assertEqual(recreate_calls[1][:3], ["docker", "rm", "-f"])
+        self.assertIn("HTTP_PROXY=http://host.docker.internal:12450", recreate_calls[2])
+        self.assertIn("HTTPS_PROXY=http://host.docker.internal:12450", recreate_calls[2])
 
         # 容器已运行时复用 docker exec，不再 docker run
         calls.clear()
@@ -166,6 +187,38 @@ class TestDockerSandbox(unittest.TestCase):
             self.assertTrue((self.root / "clean.py").exists())
         finally:
             engine.dispose()
+
+    def test_web_tools_search_fetch_and_ssrf_guard(self) -> None:
+        # SSRF 拦截本机、私有 IP 与非 http(s) 协议
+        for bad in ("file:///etc/passwd", "http://localhost:8000", "http://127.0.0.1/admin", "http://10.0.0.1/secret"):
+            with self.assertRaises(ValueError):
+                validate_public_url(bad, resolve_dns=False)
+
+        ddg_html = (
+            '<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fgw">'
+            'API Gateway Guide</a>'
+            '<a class="result__snippet">Reverse proxy and rate limiting explained.</a>'
+        )
+        page_html = (
+            "<html><head><title>Gateway 101</title><style>body{color:red}</style></head>"
+            "<body><script>alert(1)</script><h1>API Gateway</h1><p>Routes traffic safely.</p></body></html>"
+        )
+
+        def fake_fetch(url: str, timeout: int) -> tuple[str, str]:
+            if "duckduckgo.com" in url:
+                return "text/html", ddg_html
+            return "text/html", page_html
+
+        wt = WebTools(fetcher=fake_fetch, resolve_dns=False)
+        sr = wt.web_search("api gateway", max_results=3)
+        self.assertEqual(sr["engine"], "duckduckgo")
+        self.assertEqual(sr["results"][0]["url"], "https://example.com/gw")
+        self.assertIn("Reverse proxy", sr["results"][0]["snippet"])
+
+        fr = wt.web_fetch("https://example.com/gw")
+        self.assertEqual(fr["title"], "Gateway 101")
+        self.assertIn("API Gateway", fr["content"])
+        self.assertNotIn("alert(1)", fr["content"])
 
 
 if __name__ == "__main__":

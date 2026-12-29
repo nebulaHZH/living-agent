@@ -18,6 +18,7 @@ from src.agent.llm import LLMClient, LLMConfigStore, OpenAILLMClient, ToolSpec
 from src.agent.persona import MindStreamStore, PersonaStore
 from src.agent.project_reader import ProjectReader
 from src.agent.sandbox import DockerSandbox
+from src.agent.web_tools import WebTools
 from src.domain.event import EventPriority, IncomingEvent
 from src.interfaces.autostart import get_autostart_status, set_autostart
 from src.services.living import LivingAgentService, _outbox_dict
@@ -126,6 +127,7 @@ def create_app(
         allowed_dirs_provider=config_store.load_allowed_dirs,
     )
     project_reader = ProjectReader(config_store.load_allowed_dirs)
+    web_tools = WebTools()
 
     if external_tools is not None:
         tools = list(external_tools)
@@ -133,6 +135,7 @@ def create_app(
         tools = (
             (active_sandbox.build_tools() if active_sandbox is not None else [])
             + project_reader.build_tools()
+            + web_tools.build_tools()
             + workers.build_tools()
         )
 
