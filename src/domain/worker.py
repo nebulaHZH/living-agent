@@ -1,4 +1,4 @@
-"""外部 CLI Worker 委派任务领域模型（claude / codex）。"""
+"""外部 CLI Worker 委派任务领域模型（claude / codex / pi）。"""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ class WorkerJob(SQLModel, table=True):
     __tablename__ = "worker_jobs"
 
     id: int | None = Field(default=None, primary_key=True)
-    agent: str = Field(index=True, description="目标执行器：claude / codex")
+    agent: str = Field(index=True, description="目标执行器：claude / codex / pi")
     cwd: str = Field(description="允许白名单内的工作目录绝对路径")
     prompt: str = Field(description="委派给子 Agent 的任务描述")
     status: str = Field(
