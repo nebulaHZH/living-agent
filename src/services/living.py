@@ -411,6 +411,17 @@ class LivingAgentService:
             for item in recalled:
                 lines.append(f"- [#{item['id']}] {item['topic']}：{item['summary']}")
         if trigger_event is not None:
+            review_ctx = trigger_event.metadata.get("review_context") if isinstance(trigger_event.metadata, dict) else None
+            if isinstance(review_ctx, dict) and review_ctx.get("job_id"):
+                jid = review_ctx.get("job_id")
+                branch = str(review_ctx.get("branch_name") or "").strip()
+                fname = str(review_ctx.get("file") or "").strip()
+                branch_part = f"（分支 {branch}）" if branch else ""
+                file_part = f"，当前正在看文件 {fname}" if fname else ""
+                lines.append(
+                    f"对方此刻正在侧边审阅代码 Diff：任务 #{jid}{branch_part}{file_part}。"
+                    "如果对方有疑问请结合 inspect_worker_diff 解答；若提出修改意见，由你调用 continue_worker_job 通知子 Agent 在同分支继续改。"
+                )
             if trigger_event.kind == "message":
                 speaker = f"{trigger_event.sender}" if trigger_event.sender else "对方"
                 lines.append(f"{speaker}说：{trigger_event.content}")
