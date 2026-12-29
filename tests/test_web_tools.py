@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from email.message import Message
+import json
 import unittest
+from unittest.mock import MagicMock, patch
+import urllib.error
 import urllib.request
 
 from src.agent.web_tools import (
@@ -103,6 +107,84 @@ class TestWebTools(unittest.TestCase):
         fr = wt.web_fetch("https://example.com/gw", max_chars=200)
         self.assertEqual(fr["title"], "Gateway 101")
         self.assertIn("Routes traffic safely.", fr["content"])
+
+
+class _FakeResponse:
+    def __init__(self, body: str) -> None:
+        self._body = body.encode("utf-8")
+        self.headers = Message()
+        self.headers["Content-Type"] = "application/json; charset=utf-8"
+
+    def read(self, _n: int = -1) -> bytes:
+        return self._body
+
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+
+class TestHnSearch(unittest.TestCase):
+    """mock urllib 的 opener.open，走真实默认 fetcher 链路。"""
+
+    def _search(self, **open_kwargs: object) -> tuple[dict[str, object], MagicMock]:
+        wt = WebTools(resolve_dns=False)
+        with patch("urllib.request.OpenerDirector.open", **open_kwargs) as mocked:
+            return wt.hn_search("api gateway", max_results=3), mocked
+
+    def test_normal_hits_parsed_with_web_search_fields(self) -> None:
+        body = json.dumps(
+            {
+                "hits": [
+                    {
+                        "title": "Building an API gateway",
+                        "url": "https://example.com/gw",
+                        "points": 120,
+                        "num_comments": 45,
+                        "created_at": "2024-05-01T12:00:00.000Z",
+                        "objectID": "1",
+                    },
+                    {"title": "Ask HN: Gateway?", "url": None, "points": 3, "num_comments": 2, "objectID": "2"},
+                ]
+            }
+        )
+        result, mocked = self._search(return_value=_FakeResponse(body))
+
+        self.assertEqual(result["engine"], "hn_algolia")
+        self.assertNotIn("error", result)
+        first, second = result["results"]  # type: ignore[misc]
+        self.assertEqual(set(first), {"title", "url", "snippet"})
+        self.assertEqual(first["url"], "https://example.com/gw")
+        self.assertEqual(first["snippet"], "120 points · 45 comments · 2024-05-01")
+        self.assertEqual(second["url"], "https://news.ycombinator.com/item?id=2")
+        requested = mocked.call_args.args[0].full_url
+        self.assertIn("query=api%20gateway&tags=story&hitsPerPage=3", requested)
+        self.assertLessEqual(mocked.call_args.kwargs["timeout"], 10)
+
+    def test_empty_hits(self) -> None:
+        result, _ = self._search(return_value=_FakeResponse('{"hits": []}'))
+        self.assertEqual(result["results"], [])
+        self.assertIn("error", result)
+
+    def test_http_error_degrades(self) -> None:
+        err = urllib.error.HTTPError("https://hn.algolia.com", 503, "Service Unavailable", Message(), None)
+        result, _ = self._search(side_effect=err)
+        self.assertEqual(result["results"], [])
+        self.assertIn("503", str(result["error"]))
+
+    def test_timeout_degrades(self) -> None:
+        result, _ = self._search(side_effect=TimeoutError("timed out"))
+        self.assertEqual(result["results"], [])
+        self.assertIn("timed out", str(result["error"]))
+
+    def test_invalid_json_degrades(self) -> None:
+        result, _ = self._search(return_value=_FakeResponse("<html>not json</html>"))
+        self.assertEqual(result["results"], [])
+        self.assertIn("error", result)
+
+    def test_registered_in_tools(self) -> None:
+        self.assertIn("hn_search", [t.name for t in WebTools().build_tools()])
 
 
 if __name__ == "__main__":

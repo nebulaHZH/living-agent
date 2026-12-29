@@ -19,7 +19,7 @@
 - **脑嘴拆分与多气泡表达**：脑（`think()`）负责工具调用、记忆更新与意图决策（可选单独配置 `brain_model`）；嘴（`speak()`）负责纯文本自然口语生成，支持按空行拆成 1~3 条气泡延迟连发。
 - **人格热加载与内心独白**：`data/persona.md` 每轮热读取，界面可直接编辑；右侧面板实时展示内心独白时间线与此刻惦记的好奇心。
 - **本地项目只读 + Git Worktree 隔离改代码**：页面设置白名单项目目录后，Agent 可直接只读查看代码与 Git 状态；改代码时自动在独立 `agent/job-<id>` 分支与 `.living-agent-worktrees/` 中派发 `claude` / `codex` 隔离执行，不碰宿主工作区，改完后在任务面板由人工一键「批准合并」或「丢弃清理」。
-- **联网查资料与联网沙箱**：内置纯标准库 `web_search`（Bing RSS + DuckDuckGo 降级）与 `web_fetch`（提取网页正文，含初始 URL 与重定向跳数 SSRF 校验）；Docker 沙箱默认启用 `bridge` 联网以便自主查文档与跑脚本（如需严格断网隔离，可设 `SANDBOX_NETWORK=none`）。
+- **联网查资料与联网沙箱**：内置纯标准库 `web_search`（Bing RSS + DuckDuckGo 降级）、`hn_search`（Hacker News Algolia 技术帖搜索，技术类检索优先；Bing 源可能返回无关结果）与 `web_fetch`（提取网页正文，含初始 URL 与重定向跳数 SSRF 校验）；Docker 沙箱默认启用 `bridge` 联网以便自主查文档与跑脚本（如需严格断网隔离，可设 `SANDBOX_NETWORK=none`）。
 - **桌面端常驻与系统通知**：内置 macOS / Windows 桌面端（`src.interfaces.desktop`），支持 WebSocket 实时推送、后台常驻与非前台系统弹窗通知。
 
 ## 目录结构
