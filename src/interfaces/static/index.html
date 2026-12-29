@@ -519,7 +519,9 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
+    transition: width 0.18s ease;
   }
+  .inspector.diff-wide { width: min(580px, 48vw); }
   .inspector-head {
     height: 56px;
     flex-shrink: 0;
@@ -810,22 +812,16 @@
   .modal-field { display: flex; flex-direction: column; gap: 5px; }
   .modal-field label { font-size: 12px; font-weight: 500; color: var(--muted); }
   .modal-hint { font-size: 11.5px; color: var(--subtle); line-height: 1.5; }
-  .diff-modal-card {
-    width: min(920px, 92vw);
-    max-height: 88vh;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    box-shadow: 0 18px 48px rgba(26, 26, 24, 0.16);
-    padding: 18px 20px;
+  .diff-side-view {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
+    flex: 1;
+    min-height: 0;
   }
   .diff-viewer {
     flex: 1;
-    min-height: 220px;
-    max-height: 46vh;
+    min-height: 240px;
     overflow: auto;
     border: 1px solid var(--border);
     border-radius: 10px;
@@ -835,13 +831,13 @@
     line-height: 1.5;
     padding: 8px 0;
   }
-  .diff-line { padding: 0 12px; white-space: pre; }
+  .diff-line { padding: 0 10px; white-space: pre; }
   .diff-add { background: #e8f5e9; color: #1b5e20; }
   .diff-del { background: #ffebee; color: #b71c1c; }
   .diff-hunk { background: #eef3fb; color: #2b547e; font-weight: 500; }
   .diff-file { background: #f2f0e8; color: var(--ink); font-weight: 600; padding-top: 4px; padding-bottom: 4px; }
-  .diff-feedback-row { display: flex; gap: 8px; align-items: center; }
-  .diff-feedback-row .field { flex: 1; }
+  .diff-feedback-row { display: flex; gap: 6px; align-items: center; }
+  .diff-feedback-row .field { flex: 1; min-width: 0; }
   .settings-btn {
     display: inline-flex;
     align-items: center;
@@ -1135,11 +1131,30 @@
 
     <!-- Tab 3: Worker Jobs -->
     <div class="inspector-body hidden" id="tabJobsPanel">
-      <div class="card-head">
-        <span style="font-size:13.5px;font-weight:600;">委派任务（claude / codex）</span>
-        <span class="pill-muted tabular" id="jobStats">0 个</span>
+      <div id="jobListWrap" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="card-head">
+          <span style="font-size:13.5px;font-weight:600;">委派任务（claude / codex）</span>
+          <span class="pill-muted tabular" id="jobStats">0 个</span>
+        </div>
+        <div class="file-list" id="jobList"></div>
       </div>
-      <div class="file-list" id="jobList"></div>
+      <div class="diff-side-view hidden" id="jobDiffView">
+        <div class="card-head">
+          <button class="icon-btn" id="btnCloseDiff" type="button">← 返回列表</button>
+          <span id="diffModalTitle" style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">代码 Diff</span>
+        </div>
+        <div class="modal-hint" id="diffModalMeta">加载中...</div>
+        <div class="diff-viewer" id="diffViewer"></div>
+        <div class="diff-feedback-row">
+          <input class="field" id="diffFeedbackInput" type="text" placeholder="给 claude 发修改意见（同分支继续改）..." />
+          <button class="sec-btn" id="btnDiffContinue" type="button">继续改</button>
+        </div>
+        <div class="btn-grid">
+          <button class="sec-btn" id="btnDiffAskAgent" type="button">问氢仔这个改动</button>
+          <button class="sec-btn" id="btnDiffDiscard" type="button">丢弃清理</button>
+        </div>
+        <button class="pri-btn" id="btnDiffMerge" type="button" style="width:100%;">批准合并到当前分支</button>
+      </div>
     </div>
   </aside>
 </div>
@@ -1201,26 +1216,6 @@
     <div class="btn-grid">
       <button class="sec-btn" id="btnClearKey" type="button">清除 Key</button>
       <button class="pri-btn" id="btnSaveSettings" type="button">保存并生效</button>
-    </div>
-  </div>
-</div>
-
-<div class="modal-backdrop hidden" id="diffModal">
-  <div class="diff-modal-card">
-    <div class="card-head">
-      <span id="diffModalTitle" style="font-size:15px;font-weight:600;">代码 Diff 审阅</span>
-      <button class="icon-btn" id="btnCloseDiff" type="button">关闭</button>
-    </div>
-    <div class="modal-hint" id="diffModalMeta">加载中...</div>
-    <div class="diff-viewer" id="diffViewer"></div>
-    <div class="diff-feedback-row" id="diffFeedbackRow">
-      <input class="field" id="diffFeedbackInput" type="text" placeholder="直接输入修改意见让 claude 在同一分支继续改..." />
-      <button class="sec-btn" id="btnDiffContinue" type="button">让 claude 继续改</button>
-    </div>
-    <div class="btn-grid" id="diffModalActions">
-      <button class="sec-btn" id="btnDiffAskAgent" type="button">问氢仔这个改动</button>
-      <button class="sec-btn" id="btnDiffDiscard" type="button">丢弃清理</button>
-      <button class="pri-btn" id="btnDiffMerge" type="button">批准合并</button>
     </div>
   </div>
 </div>
@@ -1798,6 +1793,7 @@ function switchTab(tab) {
   $("tabMemoryPanel").classList.toggle("hidden", tab !== "memory");
   $("tabSandboxPanel").classList.toggle("hidden", tab !== "sandbox");
   $("tabJobsPanel").classList.toggle("hidden", tab !== "jobs");
+  if (tab !== "jobs") closeSideDiff();
 }
 
 async function uploadFiles(fileList) {
@@ -1971,13 +1967,19 @@ dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove("over"); uploadFile
 
 let activeDiffJob = null;
 
+function closeSideDiff() {
+  activeDiffJob = null;
+  $("jobDiffView").classList.add("hidden");
+  $("jobListWrap").classList.remove("hidden");
+  $("inspector").classList.remove("diff-wide");
+}
+
 function askAgentAboutJob(job) {
-  $("diffModal").classList.add("hidden");
   const branchText = job.branch_name ? `（分支 ${job.branch_name}）` : "";
   const input = $("composerInput");
   input.value = `帮我讲讲任务 #${job.id}${branchText}具体改了哪些代码、为什么这样改、有没有风险？`;
   input.focus();
-  setToast(`已填入任务 #${job.id} 提问，按回车即可跟氢仔沟通`);
+  setToast(`已填入任务 #${job.id} 提问，右侧保留 Diff 方便边看边聊`);
 }
 
 function renderColoredDiff(rawDiff) {
@@ -2011,11 +2013,15 @@ function renderColoredDiff(rawDiff) {
 
 async function openDiffModal(job) {
   activeDiffJob = job;
-  $("diffModalTitle").textContent = `任务 #${job.id} 代码 Diff（${job.branch_name || job.agent}）`;
+  $("inspector").classList.remove("hidden");
+  switchTab("jobs");
+  $("jobListWrap").classList.add("hidden");
+  $("jobDiffView").classList.remove("hidden");
+  $("inspector").classList.add("diff-wide");
+  $("diffModalTitle").textContent = `#${job.id} · ${job.branch_name || job.agent}`;
   $("diffModalMeta").textContent = "正在拉取完整 git diff...";
   $("diffViewer").innerHTML = "";
   $("diffFeedbackInput").value = "";
-  $("diffModal").classList.remove("hidden");
   try {
     const data = await api(`/jobs/${job.id}/diff?max_chars=30000`);
     const commits = data.commits ? `提交：${data.commits.split("\n").join(" | ")}` : "提交：无";
@@ -2026,38 +2032,41 @@ async function openDiffModal(job) {
   }
 }
 
-$("btnCloseDiff").onclick = () => $("diffModal").classList.add("hidden");
+$("btnCloseDiff").onclick = closeSideDiff;
 $("btnDiffAskAgent").onclick = () => { if (activeDiffJob) askAgentAboutJob(activeDiffJob); };
 $("btnDiffContinue").onclick = async () => {
   if (!activeDiffJob) return;
   const feedback = $("diffFeedbackInput").value.trim();
   if (!feedback) { setToast("请先输入修改意见"); return; }
+  const jobId = activeDiffJob.id;
   try {
-    await api(`/jobs/${activeDiffJob.id}/continue`, {
+    await api(`/jobs/${jobId}/continue`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ feedback }),
     });
-    $("diffModal").classList.add("hidden");
-    setToast(`已把修改意见发给任务 #${activeDiffJob.id}，claude 正在继续修改...`);
+    closeSideDiff();
+    setToast(`已把修改意见发给任务 #${jobId}，claude 正在继续修改...`);
     await loadJobs();
   } catch (err) { setToast(`发送失败：${err.message}`); }
 };
 $("btnDiffMerge").onclick = async () => {
   if (!activeDiffJob) return;
+  const jobId = activeDiffJob.id;
   try {
-    await api(`/jobs/${activeDiffJob.id}/merge`, { method: "POST" });
-    $("diffModal").classList.add("hidden");
-    setToast(`已合并任务 #${activeDiffJob.id} 到当前分支`);
+    await api(`/jobs/${jobId}/merge`, { method: "POST" });
+    closeSideDiff();
+    setToast(`已合并任务 #${jobId} 到当前分支`);
     await loadJobs();
   } catch (err) { setToast(`合并失败：${err.message}`); }
 };
 $("btnDiffDiscard").onclick = async () => {
   if (!activeDiffJob) return;
+  const jobId = activeDiffJob.id;
   try {
-    await api(`/jobs/${activeDiffJob.id}/discard`, { method: "POST" });
-    $("diffModal").classList.add("hidden");
-    setToast(`已丢弃并清理任务 #${activeDiffJob.id}`);
+    await api(`/jobs/${jobId}/discard`, { method: "POST" });
+    closeSideDiff();
+    setToast(`已丢弃并清理任务 #${jobId}`);
     await loadJobs();
   } catch (err) { setToast(`清理失败：${err.message}`); }
 };
