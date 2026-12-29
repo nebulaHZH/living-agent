@@ -29,6 +29,7 @@ BASE_URL = f"http://{HOST}:{PORT}"
 WS_URL = f"ws://{HOST}:{PORT}/ws"
 APP_TITLE = "氢仔 · Living Agent"
 ICON_PATH = Path(__file__).resolve().parents[2] / "assets" / "qingzai.ico"
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def _apply_window_icon(title: str = APP_TITLE, ico_path: Path = ICON_PATH) -> None:
@@ -73,7 +74,7 @@ def _create_tray_icon_image() -> Image.Image:
 
 def _server_healthy() -> bool:
     try:
-        with urllib.request.urlopen(f"{BASE_URL}/status", timeout=1.5) as resp:
+        with _LOCAL_OPENER.open(f"{BASE_URL}/status", timeout=1.5) as resp:
             return resp.status == 200
     except Exception:
         return False
@@ -165,7 +166,7 @@ class DesktopCompanionApp:
         def _post() -> None:
             try:
                 req = urllib.request.Request(f"{BASE_URL}/think", method="POST", data=b"")
-                urllib.request.urlopen(req, timeout=60).read()
+                _LOCAL_OPENER.open(req, timeout=60).read()
             except Exception:
                 pass
 
@@ -199,7 +200,7 @@ class DesktopCompanionApp:
         async def _listen() -> None:
             while not self._quitting.is_set():
                 try:
-                    async with websockets.connect(WS_URL) as ws:
+                    async with websockets.connect(WS_URL, proxy=None) as ws:
                         while not self._quitting.is_set():
                             raw = await asyncio.wait_for(ws.recv(), timeout=5.0)
                             item: dict[str, Any] = json.loads(raw)
