@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from src.agent.llm import LLMConfigStore
 from src.agent.sandbox import DockerSandbox
 from src.interfaces.api import create_app
 from src.interfaces.wecom_bridge import (
@@ -379,6 +380,51 @@ class TestStartStop(unittest.IsolatedAsyncioTestCase):
         await stop_wecom_bridge(task)  # 不应向外抛
 
 
+def _env_without_wecom() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if not k.startswith("WECOM_")}
+
+
+class TestWecomConfig(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.path = Path(self._tmpdir.name) / "llm_config.json"
+        self.store = LLMConfigStore(self.path)
+        env = patch.dict(os.environ, _env_without_wecom(), clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_save_load_roundtrip_and_masked_view(self) -> None:
+        view = self.store.save(wecom_bot_id=" bot-1 ", wecom_bot_secret="s3cret-value-123")
+        cfg = self.store.load()
+        self.assertEqual((cfg["wecom_bot_id"], cfg["wecom_bot_secret"]), ("bot-1", "s3cret-value-123"))
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))["wecom_bot_secret"], "s3cret-value-123")
+        self.assertEqual(view["wecom_bot_id"], "bot-1")
+        self.assertTrue(view["has_wecom_bot_secret"])
+        self.assertNotIn("s3cret-value-123", json.dumps(view))  # 视图不回传明文
+
+    def test_file_value_beats_env_and_env_is_fallback(self) -> None:
+        with patch.dict(os.environ, {"WECOM_BOT_ID": "env-id", "WECOM_BOT_SECRET": "env-secret"}):
+            cfg = self.store.load()  # 文件无值 → 读环境变量
+            self.assertEqual((cfg["wecom_bot_id"], cfg["wecom_bot_secret"]), ("env-id", "env-secret"))
+
+            self.store.save(wecom_bot_id="file-id", wecom_bot_secret="file-secret")
+            cfg = self.store.load()  # 文件有值 → 优先
+            self.assertEqual((cfg["wecom_bot_id"], cfg["wecom_bot_secret"]), ("file-id", "file-secret"))
+
+            self.store.save(wecom_bot_id="", clear_wecom_bot_secret=True)
+            cfg = self.store.load()  # 清除后回落到环境变量
+            self.assertEqual((cfg["wecom_bot_id"], cfg["wecom_bot_secret"]), ("env-id", "env-secret"))
+
+    def test_blank_secret_keeps_existing_and_clear_removes_it(self) -> None:
+        self.store.save(wecom_bot_id="b", wecom_bot_secret="keep-me-please")
+        self.store.save(wecom_bot_secret="   ")
+        self.assertEqual(self.store.load()["wecom_bot_secret"], "keep-me-please")
+        self.store.save(clear_wecom_bot_secret=True)
+        self.assertEqual(self.store.load()["wecom_bot_secret"], "")
+        self.assertEqual(self.store.load()["wecom_bot_id"], "b")
+
+
 class TestLifespan(unittest.TestCase):
     def setUp(self) -> None:
         self._tmpdir = tempfile.TemporaryDirectory()
@@ -387,6 +433,10 @@ class TestLifespan(unittest.TestCase):
         init_db(self.engine)
         self.addCleanup(self.engine.dispose)
         self.sandbox = DockerSandbox(root_dir=Path(self._tmpdir.name) / "sandbox")
+        self.settings_path = Path(self._tmpdir.name) / "llm_config.json"  # 隔离，不读真实 data/llm_config.json
+        env = patch.dict(os.environ, _env_without_wecom(), clear=True)
+        env.start()
+        self.addCleanup(env.stop)
         for target in (MindLoop, SandboxWatcher):  # 不启动真实后台循环
             for name in ("start", "stop"):
                 patcher = patch.object(target, name, AsyncMock())
@@ -394,31 +444,79 @@ class TestLifespan(unittest.TestCase):
                 self.addCleanup(patcher.stop)
 
     def _app(self, *, enable_background: bool) -> FastAPI:
-        return create_app(engine=self.engine, llm=None, sandbox=self.sandbox, enable_background=enable_background)
+        return create_app(
+            engine=self.engine,
+            llm=None,
+            sandbox=self.sandbox,
+            settings_path=self.settings_path,
+            enable_background=enable_background,
+        )
 
-    def test_lifespan_starts_and_stops_bridge(self) -> None:
-        fake_task = MagicMock()
+    def _fake_task(self) -> MagicMock:
+        task = MagicMock()
+        task.done.return_value = False
+        return task
+
+    def test_lifespan_starts_with_saved_credentials_and_stops(self) -> None:
+        LLMConfigStore(self.settings_path).save(wecom_bot_id="file-id", wecom_bot_secret="file-secret")
+        fake_task = self._fake_task()
         with (
             patch("src.interfaces.api.start_wecom_bridge", return_value=fake_task) as start,
             patch("src.interfaces.api.stop_wecom_bridge", new_callable=AsyncMock) as stop,
         ):
             with TestClient(self._app(enable_background=True)):
-                start.assert_called_once_with(os.environ)
+                start.assert_called_once()
+                env = start.call_args.args[0]
+                self.assertEqual((env["WECOM_BOT_ID"], env["WECOM_BOT_SECRET"]), ("file-id", "file-secret"))
                 stop.assert_not_called()
             stop.assert_awaited_once_with(fake_task)
 
-    def test_lifespan_skips_bridge_without_config(self) -> None:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("WECOM_")}
-        with patch.dict(os.environ, env, clear=True), self.assertLogs("wecom_bridge", "WARNING") as logs:
-            with TestClient(self._app(enable_background=True)) as client:
-                self.assertEqual(client.get("/outbox").status_code, 200)  # 启动未被阻塞
-        self.assertIn("未配置企微机器人，跳过启动", logs.output[0])
+    def test_lifespan_falls_back_to_env_credentials(self) -> None:
+        with (
+            patch.dict(os.environ, {"WECOM_BOT_ID": "env-id", "WECOM_BOT_SECRET": "env-secret"}),
+            patch("src.interfaces.api.start_wecom_bridge", return_value=self._fake_task()) as start,
+            patch("src.interfaces.api.stop_wecom_bridge", new_callable=AsyncMock),
+        ):
+            with TestClient(self._app(enable_background=True)):
+                env = start.call_args.args[0]
+        self.assertEqual((env["WECOM_BOT_ID"], env["WECOM_BOT_SECRET"]), ("env-id", "env-secret"))
+
+    def test_lifespan_skips_bridge_without_complete_credentials(self) -> None:
+        for saved in ({}, {"wecom_bot_id": "only-id"}, {"wecom_bot_secret": "only-secret"}):
+            with self.subTest(saved=saved):
+                self.settings_path.unlink(missing_ok=True)
+                LLMConfigStore(self.settings_path).save(**saved)
+                with self.assertLogs("wecom_bridge", "WARNING") as logs:
+                    with TestClient(self._app(enable_background=True)) as client:
+                        self.assertEqual(client.get("/outbox").status_code, 200)  # 启动未被阻塞
+                        self.assertFalse(client.get("/settings").json()["wecom_running"])
+                self.assertIn("未配置企微机器人，跳过启动", logs.output[0])
 
     def test_lifespan_does_not_touch_bridge_when_background_disabled(self) -> None:
         with patch("src.interfaces.api.start_wecom_bridge") as start:
             with TestClient(self._app(enable_background=False)):
                 pass
         start.assert_not_called()
+
+    def test_saving_changed_credentials_restarts_bridge(self) -> None:
+        first, second = self._fake_task(), self._fake_task()
+        with (
+            patch("src.interfaces.api.start_wecom_bridge", side_effect=[first, second]) as start,
+            patch("src.interfaces.api.stop_wecom_bridge", new_callable=AsyncMock) as stop,
+        ):
+            with TestClient(self._app(enable_background=True)) as client:
+                resp = client.post("/settings", json={"wecom_bot_id": "b", "wecom_bot_secret": "s3cret-value-123"})
+                self.assertEqual(resp.status_code, 200)
+                self.assertNotIn("s3cret-value-123", resp.text)
+                self.assertTrue(resp.json()["wecom_running"])
+                stop.assert_awaited_once_with(first)
+                self.assertEqual(start.call_count, 2)
+                env = start.call_args.args[0]
+                self.assertEqual((env["WECOM_BOT_ID"], env["WECOM_BOT_SECRET"]), ("b", "s3cret-value-123"))
+
+                client.post("/settings", json={"base_url": "http://x/v1"})  # 凭据未变，不重启
+                self.assertEqual(start.call_count, 2)
+            stop.assert_awaited_with(second)
 
 
 if __name__ == "__main__":

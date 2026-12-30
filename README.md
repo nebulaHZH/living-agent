@@ -79,7 +79,7 @@ SANDBOX_IMAGE=living-agent-sandbox:data uv run uvicorn src.interfaces.api:app --
 
 ## 可选：企业微信智能机器人长连接桥
 
-配置 `WECOM_BOT_ID`、`WECOM_BOT_SECRET` 后正常启动服务，桥会随 lifespan 自动启动（未配置则跳过），详见 [docs/wecom-bridge.md](docs/wecom-bridge.md)。
+在「模型设置」面板的「企业微信智能机器人」一栏填写 botId / Secret 保存即可（保存后桥自动重启生效），也可用环境变量 `WECOM_BOT_ID`、`WECOM_BOT_SECRET` 兜底；未配置则跳过启动。详见 [docs/wecom-bridge.md](docs/wecom-bridge.md)。
 
 ## 核心接口
 

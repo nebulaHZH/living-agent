@@ -5,26 +5,31 @@
 - 入站：企微消息 → `POST {AGENT_BASE_URL}/inbox`（`channel="wecom"`，`metadata.req_id` 为企微回调帧的 req_id）
 - 出站：轮询 `GET {AGENT_BASE_URL}/outbox?channel=wecom`，用原 req_id 回复后 `POST /outbox/{id}/ack`
 
-## 环境变量
+## 配置
+
+优先在页面左下角「模型设置」面板的「企业微信智能机器人」一栏填写 botId 和 Secret 并保存。凭据写入本地配置文件（`data/llm_config.json`，权限 600），Secret 不会回传明文，页面只显示掩码。保存后若凭据有变化，桥会自动重启并用新凭据重连，无需重启进程；仅当服务以后台模式运行（`src.interfaces.api:app` 默认如此）时才会热重启。
+
+环境变量作为兜底：配置文件有值时优先，没配才读环境变量。
 
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
-| `WECOM_BOT_ID` | 是 | 智能机器人 botId |
-| `WECOM_BOT_SECRET` | 是 | 长连接 secret（不会写入日志） |
+| `WECOM_BOT_ID` | 是（或在页面配置） | 智能机器人 botId |
+| `WECOM_BOT_SECRET` | 是（或在页面配置） | 长连接 secret（不会写入日志） |
 | `AGENT_BASE_URL` | 否 | living-agent 服务地址，默认 `http://127.0.0.1:8000` |
 | `WECOM_WS_URL` | 否 | 默认 `wss://openws.work.weixin.qq.com` |
+
+`AGENT_BASE_URL` 和 `WECOM_WS_URL` 目前只读环境变量，改动后需重启进程。
 
 ## 启动
 
 桥没有独立进程入口，随主服务的 FastAPI lifespan 启动和关闭，与主服务共用同一个事件循环：
 
 ```bash
-export WECOM_BOT_ID=xxx WECOM_BOT_SECRET=yyy
-# 服务端口不是 8000 时同时设置 AGENT_BASE_URL，例如 http://127.0.0.1:9000
+# 服务端口不是 8000 时设置 AGENT_BASE_URL，例如 http://127.0.0.1:9000
 uv run uvicorn src.interfaces.api:app --host 127.0.0.1 --port 8000
 ```
 
-未配置 `WECOM_BOT_ID` / `WECOM_BOT_SECRET`（或配置无效）时，启动日志会出现「未配置企微机器人，跳过启动」，主服务照常启动。关闭服务时桥任务会被取消并等待退出。
+botId 与 Secret 缺任何一个，启动日志会出现「未配置企微机器人，跳过启动」，主服务照常启动。关闭服务时桥任务会被取消并等待退出。
 
 连接参数默认值对齐官方 SDK：心跳 30s、重连退避 1s→2s→4s…上限 30s、最多重连 10 次（`ConnOptions.max_reconnect_attempts=-1` 为无限）、请求超时 10s、req_id 表上限 500。这些都可通过 `ConnOptions` 注入。
 
