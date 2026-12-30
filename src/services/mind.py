@@ -49,9 +49,10 @@ class MindLoop:
         sleep_hour: int = 3,
         history_limit: int = 12,
         archive_min_overflow: int = 6,
-        proactive_cooldown_hours: float = 0.5,
+        proactive_cooldown_hours: float = 0.15,
         enable_spontaneous: bool = True,
-        daily_wander_budget: int = 12,
+        daily_wander_budget: int | None = None,
+        wander_threshold_range: tuple[float, float] = (12.0, 28.0),
         bubble_delay_range: tuple[float, float] = (1.5, 3.0),
         rng: random.Random | None = None,
         external_tools: list[ToolSpec] | None = None,
@@ -72,7 +73,10 @@ class MindLoop:
         self.archive_min_overflow = max(1, int(archive_min_overflow))
         self.proactive_cooldown_hours = max(0.0, float(proactive_cooldown_hours))
         self.enable_spontaneous = bool(enable_spontaneous)
-        self.daily_wander_budget = max(0, int(daily_wander_budget))
+        self.daily_wander_budget = max(0, int(daily_wander_budget)) if daily_wander_budget is not None else None
+        low_w = max(1.0, float(wander_threshold_range[0]))
+        high_w = max(low_w, float(wander_threshold_range[1]))
+        self.wander_threshold_range = (low_w, high_w)
         self.bubble_delay_range = bubble_delay_range
         self._rng = rng or random.Random()
         self.external_tools = list(external_tools or [])
@@ -86,7 +90,7 @@ class MindLoop:
         self.last_sleep_date: str = ""
         self.next_check_at: datetime | None = None
         self.wander_impulse: float = 0.0
-        self.wander_threshold: float = self._rng.uniform(55.0, 120.0)
+        self.wander_threshold: float = self._rng.uniform(*self.wander_threshold_range)
         self.wander_date: str = ""
         self.wander_count_today: int = 0
         self._last_heartbeat_at: datetime | None = None
@@ -308,7 +312,7 @@ class MindLoop:
         self._last_heartbeat_at = current_time
         if (
             self.enable_spontaneous
-            and self.daily_wander_budget > 0
+            and (self.daily_wander_budget is None or self.daily_wander_budget > 0)
             and prev_hb is not None
             and 8 <= local_time.hour < 23
         ):
@@ -317,7 +321,7 @@ class MindLoop:
                 self.wander_count_today = 0
                 self.wander_impulse = 0.0
                 return scheduled
-            if self.wander_count_today < self.daily_wander_budget:
+            if self.daily_wander_budget is None or self.wander_count_today < self.daily_wander_budget:
                 delta_min = max(0.0, (current_time - prev_hb).total_seconds() / 60.0)
                 if delta_min > 0.0:
                     arousal, curiosity_count = self._read_drive_signals()
@@ -325,7 +329,7 @@ class MindLoop:
                     self.wander_impulse += delta_min * rate
                     if self.wander_impulse >= self.wander_threshold:
                         self.wander_impulse = 0.0
-                        self.wander_threshold = self._rng.uniform(55.0, 120.0)
+                        self.wander_threshold = self._rng.uniform(*self.wander_threshold_range)
                         self.wander_count_today += 1
                         target_ch, target_sid = self.last_active_target
                         self._enqueue(
