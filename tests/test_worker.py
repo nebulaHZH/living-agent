@@ -317,5 +317,52 @@ class TestWorkerManager(unittest.TestCase):
         self.assertTrue(rs.json()["restarting"])
 
 
+    def test_pi_agent_command_and_session_flow(self) -> None:
+        from unittest.mock import patch
+
+        from src.services.worker import _SUPPORTED_AGENTS, _build_cli_cmd
+
+        self.assertIn("pi", _SUPPORTED_AGENTS)
+
+        # provider / model 走环境变量注入，顺序与 pi CLI 一致
+        with patch.dict("os.environ", {"PI_PROVIDER": "deepseek", "PI_MODEL": "deepseek-flash"}, clear=False):
+            cmd = _build_cli_cmd("pi", "修一下这个 bug")
+        self.assertEqual(cmd[:4], ["pi", "-p", "--mode", "json"])
+        self.assertEqual(cmd[cmd.index("--provider") + 1], "deepseek")
+        self.assertEqual(cmd[cmd.index("--model") + 1], "deepseek-flash")
+        self.assertEqual(cmd[-1], "修一下这个 bug")
+        self.assertNotIn("--continue", cmd)
+
+        # 没配环境变量时不留空的 --provider/--model；跟进轮走 --continue
+        with patch.dict("os.environ", {"PI_PROVIDER": "", "PI_MODEL": ""}, clear=False):
+            bare = _build_cli_cmd("pi", "继续说", resume=True)
+        self.assertNotIn("--provider", bare)
+        self.assertNotIn("--model", bare)
+        self.assertIn("--continue", bare)
+        self.assertEqual(bare[-1], "继续说")
+
+        # 走完整条链路：pi 任务入库、分配 session_id、审批后执行
+        calls: list[tuple[list[str], str | None]] = []
+
+        def pi_runner(cmd: list[str], *, cwd=None, **_kwargs):
+            calls.append((cmd, cwd))
+            return _cp(cmd, rc=0, stdout="pi 已改完")
+
+        with patch.dict("os.environ", {"PI_PROVIDER": "deepseek", "PI_MODEL": "deepseek-flash"}, clear=False):
+            wm = WorkerManager(self.engine, self._on_event, allowed_dirs=[self.allowed], runner=pi_runner)
+            job = wm.request_job("pi", str(self.allowed), "加个日志")
+            self.assertTrue(bool(job["session_id"]))
+            self.assertEqual(job["status"], "pending_approval")
+            asyncio.run(wm.approve_job(job["id"]))
+            asyncio.run(wm.wait_all())
+
+        self.assertEqual(calls[0][0][0], "pi")
+        self.assertIn("--provider", calls[0][0])
+        self.assertEqual(calls[0][0][-1], "加个日志")
+        done = wm.list_jobs()[0]
+        self.assertEqual(done["status"], "succeeded")
+        self.assertIn("pi 已改完", done["output_summary"])
+
+
 if __name__ == "__main__":
     unittest.main()
