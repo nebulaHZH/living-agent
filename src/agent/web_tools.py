@@ -1,4 +1,4 @@
-"""轻量只读联网工具（web_search + web_fetch），纯标准库实现，带 SSRF 防护。"""
+"""轻量只读联网工具（web_search + hn_search + web_fetch），纯标准库实现，带 SSRF 防护。"""
 
 from __future__ import annotations
 
@@ -6,10 +6,11 @@ from collections.abc import Callable
 import html
 from html.parser import HTMLParser
 import ipaddress
+import json
 import re
 import socket
 from typing import Any
-from urllib.parse import parse_qs, quote_plus, unquote, urlparse
+from urllib.parse import parse_qs, quote, quote_plus, unquote, urlparse
 import urllib.request
 import xml.etree.ElementTree as ET
 
@@ -176,6 +177,35 @@ def parse_bing_rss(raw_xml: str, max_results: int) -> list[dict[str, str]]:
     return results
 
 
+def parse_hn_hits(raw_json: str, max_results: int) -> list[dict[str, str]]:
+    """解析 HN Algolia 响应；非法 JSON 或结构异常返回空列表。"""
+    try:
+        data = json.loads(raw_json)
+    except ValueError:
+        return []
+    hits = data.get("hits") if isinstance(data, dict) else None
+    if not isinstance(hits, list):
+        return []
+    results: list[dict[str, str]] = []
+    for hit in hits:
+        if not isinstance(hit, dict):
+            continue
+        title = str(hit.get("title") or "").strip()
+        object_id = str(hit.get("objectID") or "").strip()
+        # Ask HN 等无外链帖子回退到 HN 讨论页
+        url = str(hit.get("url") or "").strip()
+        if not url and object_id:
+            url = f"https://news.ycombinator.com/item?id={object_id}"
+        if not title or not url.startswith(("http://", "https://")):
+            continue
+        created = str(hit.get("created_at") or "")[:10]
+        snippet = f"{hit.get('points') or 0} points · {hit.get('num_comments') or 0} comments · {created}"
+        results.append({"title": title, "url": url, "snippet": snippet})
+        if len(results) >= max_results:
+            break
+    return results
+
+
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     """每次 HTTP 重定向都重新校验目标 URL，阻断 302 跳转内网/本机的 SSRF。"""
 
@@ -244,6 +274,24 @@ class WebTools:
 
         return {"query": q, "engine": "none", "results": [], "error": "; ".join(errors) or "no_results"}
 
+    def hn_search(self, query: str, max_results: int = 5) -> dict[str, Any]:
+        """Hacker News（Algolia）技术帖搜索；任何失败都降级为带 error 的空结果，不抛异常。"""
+        q = (query or "").strip()
+        if not q:
+            return {"query": q, "engine": "hn_algolia", "results": [], "error": "empty_query"}
+        limit = max(1, min(int(max_results), 10))
+        url = f"https://hn.algolia.com/api/v1/search?query={quote(q, safe='')}&tags=story&hitsPerPage={limit}"
+        try:
+            validate_public_url(url, resolve_dns=self.resolve_dns)
+            _, body = self._fetcher(url, min(self.timeout_seconds, 10))
+        except Exception as exc:
+            return {"query": q, "engine": "hn_algolia", "results": [], "error": str(exc) or type(exc).__name__}
+        items = parse_hn_hits(body, limit)
+        out: dict[str, Any] = {"query": q, "engine": "hn_algolia", "results": items}
+        if not items:
+            out["error"] = "no_results_or_invalid_response"
+        return out
+
     def web_fetch(self, url: str, max_chars: int = 8000) -> dict[str, Any]:
         safe_url = validate_public_url(url, resolve_dns=self.resolve_dns)
         limit = max(200, min(int(max_chars), 20000))
@@ -265,7 +313,7 @@ class WebTools:
         return [
             ToolSpec(
                 name="web_search",
-                description="联网搜索公开网页资料，返回标题、链接与摘要（适合查技术文档、学习新知识、查报错）。",
+                description="联网搜索公开网页资料，返回标题、链接与摘要。Bing 源可能返回无关结果，技术类检索请优先用 hn_search。",
                 parameters={
                     "type": "object",
                     "properties": {
@@ -275,6 +323,19 @@ class WebTools:
                     "required": ["query"],
                 },
                 handler=self.web_search,
+            ),
+            ToolSpec(
+                name="hn_search",
+                description="搜索 Hacker News 技术帖（Algolia），返回标题、链接与摘要（含 points、评论数、发布日期）；技术类检索优先使用，建议用英文关键词。",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "搜索关键词（英文效果更好）"},
+                        "max_results": {"type": "integer", "default": 5},
+                    },
+                    "required": ["query"],
+                },
+                handler=self.hn_search,
             ),
             ToolSpec(
                 name="web_fetch",
