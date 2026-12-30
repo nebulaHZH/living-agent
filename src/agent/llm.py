@@ -10,9 +10,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from openai import OpenAI
-
 logger = logging.getLogger(__name__)
+
+
+def _make_openai_client(api_key: str, base_url: str | None) -> Any:
+    """惰性导入 openai，使纯标准库工具在未安装 openai 时仍可导入本模块。"""
+    try:
+        from openai import OpenAI
+    except ImportError as exc:
+        raise ImportError("缺少 openai 包，请先安装：uv add openai（或 pip install openai）") from exc
+    return OpenAI(api_key=api_key, base_url=base_url)
 
 DEFAULT_LLM_CONFIG_PATH = Path(__file__).resolve().parents[2] / "data" / "llm_config.json"
 
@@ -286,7 +293,7 @@ class OpenAILLMClient:
         )
         self.max_context_chars = max(4000, int(max_context_chars))
         self.keep_recent_tool_turns = max(1, int(keep_recent_tool_turns))
-        self._client = OpenAI(api_key=key, base_url=url)
+        self._client = _make_openai_client(key, url)
         emb_key = (
             embedding_api_key if embedding_api_key is not None else os.getenv("OPENAI_EMBEDDING_API_KEY", "")
         ).strip() or key
@@ -294,7 +301,7 @@ class OpenAILLMClient:
             embedding_base_url if embedding_base_url is not None else os.getenv("OPENAI_EMBEDDING_BASE_URL", "")
         ).strip() or url
         self._embedding_client = (
-            self._client if (emb_key, emb_url) == (key, url) else OpenAI(api_key=emb_key, base_url=emb_url)
+            self._client if (emb_key, emb_url) == (key, url) else _make_openai_client(emb_key, emb_url)
         )
 
     def embed(self, text: str) -> list[float]:
