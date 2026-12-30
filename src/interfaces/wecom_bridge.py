@@ -1,6 +1,7 @@
 """企业微信智能机器人「长连接」桥接：入站 → POST /inbox，出站 ← 轮询 GET /outbox?channel=wecom。
 
-启动：`uv run python -m src.interfaces.wecom_bridge`（环境变量与限制见 docs/wecom-bridge.md）。
+由 api.py 的 FastAPI lifespan 启停（设置 WECOM_BOT_ID / WECOM_BOT_SECRET 即生效），无独立进程入口；
+环境变量与限制见 docs/wecom-bridge.md。
 协议字段取自 @wecom/aibot-node-sdk@1.0.7 的 README。
 """
 
@@ -12,7 +13,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 import json
 import logging
-import os
 import secrets
 import time
 import urllib.parse
@@ -255,7 +255,9 @@ class WecomBridge:
                 logger.warning("连接中断：%s", exc)
             self._attempt += 1
             if opts.max_reconnect_attempts != -1 and self._attempt > opts.max_reconnect_attempts:
-                raise RuntimeError(f"重连次数已达上限 {opts.max_reconnect_attempts}，退出")
+                message = f"重连次数已达上限 {opts.max_reconnect_attempts}，企微桥已停止"
+                logger.error(message)  # 后台任务无人 await，需主动留痕
+                raise RuntimeError(message)
             delay = compute_backoff(self._attempt, opts.reconnect_base, opts.reconnect_max_delay)
             logger.info("第 %d 次重连，%.1f 秒后重试", self._attempt, delay)
             await self._sleep(delay)
@@ -388,22 +390,19 @@ class WecomBridge:
                 logger.error("outbox#%d ack 失败：%s", msg_id, exc)
 
 
-def main() -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+def start_wecom_bridge(env: Mapping[str, str]) -> asyncio.Task[None] | None:
+    """在当前事件循环上以后台任务启动桥；未配置或配置无效时跳过并返回 None，不抛异常。"""
     try:
-        config = load_config(os.environ)
+        config = load_config(env)
     except ValueError as exc:
-        logger.error("%s", exc)
-        return 2
-    try:
-        asyncio.run(WecomBridge(config).run())
-    except KeyboardInterrupt:
-        logger.info("已退出")
-    except RuntimeError as exc:
-        logger.error("%s", exc)
-        return 1
-    return 0
+        logger.warning("未配置企微机器人，跳过启动：%s", exc)
+        return None
+    return asyncio.create_task(WecomBridge(config).run(), name="wecom_bridge")
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+async def stop_wecom_bridge(task: asyncio.Task[None] | None) -> None:
+    """取消桥任务并等待其退出；任务已因异常结束时也不再向外抛。"""
+    if task is None:
+        return
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)

@@ -23,6 +23,7 @@ from src.agent.sandbox import DockerSandbox
 from src.agent.web_tools import WebTools
 from src.domain.event import EventPriority, IncomingEvent
 from src.interfaces.autostart import get_autostart_status, set_autostart
+from src.interfaces.wecom_bridge import start_wecom_bridge, stop_wecom_bridge
 from src.services.living import LivingAgentService, _outbox_dict
 from src.services.mind import MindLoop, should_wake_for_event
 from src.services.watcher import SandboxWatcher
@@ -177,15 +178,18 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         workers.bind_loop(asyncio.get_running_loop())
+        wecom_task: asyncio.Task[None] | None = None
         if enable_background:
             await mind.start()
             if watcher is not None:
                 await watcher.start()
+            wecom_task = start_wecom_bridge(os.environ)
         try:
             yield
         finally:
             await workers.stop()
             if enable_background:
+                await stop_wecom_bridge(wecom_task)  # 先停桥，避免它继续向关闭中的 /inbox 投递
                 if watcher is not None:
                     await watcher.stop()
                 await mind.stop()

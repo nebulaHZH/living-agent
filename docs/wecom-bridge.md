@@ -16,11 +16,15 @@
 
 ## 启动
 
+桥没有独立进程入口，随主服务的 FastAPI lifespan 启动和关闭，与主服务共用同一个事件循环：
+
 ```bash
-# 先启动 living-agent 服务，再启动桥
 export WECOM_BOT_ID=xxx WECOM_BOT_SECRET=yyy
-uv run python -m src.interfaces.wecom_bridge
+# 服务端口不是 8000 时同时设置 AGENT_BASE_URL，例如 http://127.0.0.1:9000
+uv run uvicorn src.interfaces.api:app --host 127.0.0.1 --port 8000
 ```
+
+未配置 `WECOM_BOT_ID` / `WECOM_BOT_SECRET`（或配置无效）时，启动日志会出现「未配置企微机器人，跳过启动」，主服务照常启动。关闭服务时桥任务会被取消并等待退出。
 
 连接参数默认值对齐官方 SDK：心跳 30s、重连退避 1s→2s→4s…上限 30s、最多重连 10 次（`ConnOptions.max_reconnect_attempts=-1` 为无限）、请求超时 10s、req_id 表上限 500。这些都可通过 `ConnOptions` 注入。
 

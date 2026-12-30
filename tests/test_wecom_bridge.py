@@ -6,9 +6,18 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncIterator
 import json
+import os
+from pathlib import Path
 import re
+import tempfile
 import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from src.agent.sandbox import DockerSandbox
+from src.interfaces.api import create_app
 from src.interfaces.wecom_bridge import (
     BridgeConfig,
     ConnOptions,
@@ -19,7 +28,12 @@ from src.interfaces.wecom_bridge import (
     load_config,
     parse_inbound_frame,
     remember_req_id,
+    start_wecom_bridge,
+    stop_wecom_bridge,
 )
+from src.services.mind import MindLoop
+from src.services.watcher import SandboxWatcher
+from src.storage.db import create_db_engine, init_db
 
 CALLBACK_REQ_ID = "aibot_msg_callback_1700000000000_abcdef12"
 
@@ -325,6 +339,86 @@ class TestNoNetwork(unittest.TestCase):
         bridge = WecomBridge(CONFIG)
         self.assertEqual(bridge.config.ws_url, "wss://openws.work.weixin.qq.com")
         self.assertTrue(re.match(r"^http", bridge.config.base_url))
+
+
+class TestStartStop(unittest.IsolatedAsyncioTestCase):
+    async def test_start_skips_when_not_configured(self) -> None:
+        for env in ({}, {"WECOM_BOT_ID": "only-id"}, {"WECOM_BOT_ID": "b", "WECOM_BOT_SECRET": "s", "AGENT_BASE_URL": "ftp://x"}):
+            with self.assertLogs("wecom_bridge", "WARNING") as logs:
+                self.assertIsNone(start_wecom_bridge(env))
+            self.assertIn("未配置企微机器人，跳过启动", logs.output[0])
+
+    async def test_start_runs_in_current_loop_and_stop_cancels(self) -> None:
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def fake_run(self: WecomBridge) -> None:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        with patch.object(WecomBridge, "run", fake_run):
+            task = start_wecom_bridge({"WECOM_BOT_ID": "b", "WECOM_BOT_SECRET": "s"})
+            assert task is not None
+            await asyncio.wait_for(started.wait(), 1)
+            await stop_wecom_bridge(task)
+        self.assertTrue(cancelled.is_set())
+        self.assertTrue(task.done())
+
+    async def test_stop_tolerates_none_and_failed_task(self) -> None:
+        await stop_wecom_bridge(None)
+
+        async def boom() -> None:
+            raise RuntimeError("重连耗尽")
+
+        task = asyncio.create_task(boom())
+        await asyncio.sleep(0)
+        await stop_wecom_bridge(task)  # 不应向外抛
+
+
+class TestLifespan(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.engine = create_db_engine(f"sqlite:///{self._tmpdir.name}/wecom.db")
+        init_db(self.engine)
+        self.addCleanup(self.engine.dispose)
+        self.sandbox = DockerSandbox(root_dir=Path(self._tmpdir.name) / "sandbox")
+        for target in (MindLoop, SandboxWatcher):  # 不启动真实后台循环
+            for name in ("start", "stop"):
+                patcher = patch.object(target, name, AsyncMock())
+                patcher.start()
+                self.addCleanup(patcher.stop)
+
+    def _app(self, *, enable_background: bool) -> FastAPI:
+        return create_app(engine=self.engine, llm=None, sandbox=self.sandbox, enable_background=enable_background)
+
+    def test_lifespan_starts_and_stops_bridge(self) -> None:
+        fake_task = MagicMock()
+        with (
+            patch("src.interfaces.api.start_wecom_bridge", return_value=fake_task) as start,
+            patch("src.interfaces.api.stop_wecom_bridge", new_callable=AsyncMock) as stop,
+        ):
+            with TestClient(self._app(enable_background=True)):
+                start.assert_called_once_with(os.environ)
+                stop.assert_not_called()
+            stop.assert_awaited_once_with(fake_task)
+
+    def test_lifespan_skips_bridge_without_config(self) -> None:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("WECOM_")}
+        with patch.dict(os.environ, env, clear=True), self.assertLogs("wecom_bridge", "WARNING") as logs:
+            with TestClient(self._app(enable_background=True)) as client:
+                self.assertEqual(client.get("/outbox").status_code, 200)  # 启动未被阻塞
+        self.assertIn("未配置企微机器人，跳过启动", logs.output[0])
+
+    def test_lifespan_does_not_touch_bridge_when_background_disabled(self) -> None:
+        with patch("src.interfaces.api.start_wecom_bridge") as start:
+            with TestClient(self._app(enable_background=False)):
+                pass
+        start.assert_not_called()
 
 
 if __name__ == "__main__":
