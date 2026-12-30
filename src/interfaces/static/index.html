@@ -901,6 +901,7 @@
   .modal {
     width: 100%;
     max-width: 440px;
+    max-height: 86vh;
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 16px;
@@ -909,10 +910,80 @@
     display: flex;
     flex-direction: column;
     gap: 14px;
+    overflow: hidden;
   }
+  .modal.settings-modal {
+    max-width: 560px;
+    padding: 0;
+    gap: 0;
+  }
+  .settings-head {
+    padding: 16px 20px 14px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+  .settings-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-height: 0;
+  }
+  .settings-group {
+    background: var(--canvas);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+  .settings-group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .settings-group-title { font-size: 13px; font-weight: 600; color: var(--ink); }
+  .settings-foot {
+    padding: 12px 20px;
+    border-top: 1px solid var(--border);
+    background: var(--canvas);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .settings-foot .btn-grid { width: 100%; }
+  .modal-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 560px) { .modal-grid-2 { grid-template-columns: 1fr; } }
   .modal-field { display: flex; flex-direction: column; gap: 5px; }
   .modal-field label { font-size: 12px; font-weight: 500; color: var(--muted); }
+  .settings-modal .field {
+    padding: 8px 10px;
+    background: var(--card);
+    font-size: 12.5px;
+  }
+  .settings-modal .field:focus {
+    box-shadow: 0 0 0 3px rgba(31, 31, 29, 0.08);
+  }
   .modal-hint { font-size: 11.5px; color: var(--subtle); line-height: 1.5; }
+  .wecom-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--border-strong);
+    display: inline-block;
+    margin-left: 5px;
+    vertical-align: middle;
+  }
+  .wecom-dot.on { background: var(--sage); }
   .diff-side-view {
     display: flex;
     flex-direction: column;
@@ -1564,59 +1635,103 @@
 </div>
 
 <div class="modal-backdrop hidden" id="settingsModal">
-  <div class="modal" role="dialog" aria-modal="true" aria-label="模型设置">
-    <div class="card-head">
-      <span style="font-size:15px;font-weight:600;">模型设置（OpenAI 兼容）</span>
-      <button class="icon-btn" id="btnCloseSettings" type="button">关闭</button>
-    </div>
-    <div class="modal-hint" id="settingsKeyStatus">配置保存在本地 data/llm_config.json（权限 600），留空 API Key 表示保留已有密钥。</div>
-    <div class="modal-field">
-      <label for="cfgApiKey">API Key</label>
-      <input class="field" id="cfgApiKey" type="password" placeholder="sk-..." autocomplete="off" />
-    </div>
-    <div class="modal-field">
-      <label for="cfgBaseUrl">Base URL（可选，兼容 DeepSeek / Qwen / Ollama / OneAPI）</label>
-      <input class="field" id="cfgBaseUrl" type="text" placeholder="https://api.openai.com/v1" />
-    </div>
-    <div class="modal-field">
-      <label for="cfgModel">对话模型（嘴 · 主模型）</label>
-      <input class="field" id="cfgModel" type="text" placeholder="gpt-4o-mini" />
-    </div>
-    <div class="modal-field">
-      <label for="cfgBrainModel">决策模型（脑 · 可选，留空复用主模型）</label>
-      <input class="field" id="cfgBrainModel" type="text" placeholder="留空复用对话模型，可填更快更便宜的小模型" />
-    </div>
-    <div class="modal-field">
-      <label for="cfgEmbedModel">向量模型</label>
-      <input class="field" id="cfgEmbedModel" type="text" placeholder="text-embedding-3-small / BAAI/bge-m3" />
-    </div>
-    <div class="modal-field">
-      <label for="cfgEmbedBaseUrl">向量 Base URL（可选，留空复用对话 Base URL）</label>
-      <input class="field" id="cfgEmbedBaseUrl" type="text" placeholder="留空复用对话 Base URL，或填硅基流动/百炼/Ollama 地址" />
-    </div>
-    <div class="modal-field">
-      <label for="cfgEmbedApiKey">向量 API Key（可选，留空复用对话 API Key）</label>
-      <input class="field" id="cfgEmbedApiKey" type="password" placeholder="留空复用对话 API Key" autocomplete="off" />
-    </div>
-    <div class="modal-field">
-      <label for="cfgAllowedDirs">允许访问的本地项目目录（每行一个路径，支持只读查看与 worktree 改代码）</label>
-      <textarea class="field" id="cfgAllowedDirs" rows="3" placeholder="/Users/you/Documents/code/my-project" style="height:auto;padding:8px 10px;resize:vertical;font-family:var(--mono);font-size:12px;"></textarea>
-    </div>
-    <div class="btn-grid">
-      <button class="sec-btn" id="btnClearKey" type="button">清除 Key</button>
-      <button class="pri-btn" id="btnSaveSettings" type="button">保存并生效</button>
-    </div>
-    <div style="border-top:1px solid var(--border);margin-top:4px;padding-top:12px;display:flex;flex-direction:column;gap:10px;">
-      <span style="font-size:13px;font-weight:600;">企业微信智能机器人（长连接）</span>
-      <div class="modal-hint" id="wecomStatus">未配置。留空 Secret 表示保留已有密钥；也可用环境变量 WECOM_BOT_ID / WECOM_BOT_SECRET 兜底。</div>
-      <div class="modal-field">
-        <label for="cfgWecomBotId">botId</label>
-        <input class="field" id="cfgWecomBotId" type="text" placeholder="企微智能机器人 botId" autocomplete="off" />
+  <div class="modal settings-modal" role="dialog" aria-modal="true" aria-label="系统设置">
+    <div class="settings-head">
+      <div class="card-head">
+        <span style="font-size:15px;font-weight:600;">系统设置</span>
+        <button class="icon-btn" id="btnCloseSettings" type="button">关闭</button>
       </div>
-      <div class="modal-field">
-        <label for="cfgWecomSecret">Secret</label>
-        <input class="field" id="cfgWecomSecret" type="password" placeholder="企微智能机器人 Secret" autocomplete="off" />
+      <div class="inspector-tabs" role="tablist">
+        <button class="inspector-tab active" id="settingsTabModelBtn" type="button">模型与向量</button>
+        <button class="inspector-tab" id="settingsTabDirsBtn" type="button">项目目录</button>
+        <button class="inspector-tab" id="settingsTabWecomBtn" type="button">企业微信<span class="wecom-dot" id="wecomTabDot"></span></button>
       </div>
+    </div>
+
+    <div class="settings-body" id="settingsPanelModel">
+      <div class="settings-group">
+        <div class="settings-group-head">
+          <span class="settings-group-title">对话模型（OpenAI 兼容）</span>
+        </div>
+        <div class="modal-hint" id="settingsKeyStatus">配置保存在本地 data/llm_config.json（权限 600），留空 API Key 表示保留已有密钥。</div>
+        <div class="modal-field">
+          <label for="cfgApiKey">API Key</label>
+          <input class="field" id="cfgApiKey" type="password" placeholder="sk-..." autocomplete="off" />
+        </div>
+        <div class="modal-field">
+          <label for="cfgBaseUrl">Base URL（可选，兼容 DeepSeek / Qwen / Ollama / OneAPI）</label>
+          <input class="field" id="cfgBaseUrl" type="text" placeholder="https://api.openai.com/v1" />
+        </div>
+        <div class="modal-grid-2">
+          <div class="modal-field">
+            <label for="cfgModel">对话模型（嘴 · 主模型）</label>
+            <input class="field" id="cfgModel" type="text" placeholder="gpt-4o-mini" />
+          </div>
+          <div class="modal-field">
+            <label for="cfgBrainModel">决策模型（脑 · 可选）</label>
+            <input class="field" id="cfgBrainModel" type="text" placeholder="留空复用主模型" />
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-group">
+        <div class="settings-group-head">
+          <span class="settings-group-title">向量模型（Embedding）</span>
+        </div>
+        <div class="modal-grid-2">
+          <div class="modal-field">
+            <label for="cfgEmbedModel">向量模型</label>
+            <input class="field" id="cfgEmbedModel" type="text" placeholder="text-embedding-3-small / BAAI/bge-m3" />
+          </div>
+          <div class="modal-field">
+            <label for="cfgEmbedApiKey">向量 API Key（可选）</label>
+            <input class="field" id="cfgEmbedApiKey" type="password" placeholder="留空复用对话 API Key" autocomplete="off" />
+          </div>
+        </div>
+        <div class="modal-field">
+          <label for="cfgEmbedBaseUrl">向量 Base URL（可选，留空复用对话 Base URL）</label>
+          <input class="field" id="cfgEmbedBaseUrl" type="text" placeholder="留空复用对话 Base URL，或填硅基流动/百炼/Ollama 地址" />
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-body hidden" id="settingsPanelDirs">
+      <div class="settings-group">
+        <div class="settings-group-head">
+          <span class="settings-group-title">允许访问的本地项目目录</span>
+        </div>
+        <div class="modal-hint">每行填一个本地绝对路径，氢仔可只读浏览并在隔离的 Git Worktree 分支中委派子 Agent 修改代码。</div>
+        <div class="modal-field">
+          <textarea class="field" id="cfgAllowedDirs" rows="6" placeholder="/Users/you/Documents/code/my-project" style="height:auto;resize:vertical;font-family:var(--mono);font-size:12px;line-height:1.55;"></textarea>
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-body hidden" id="settingsPanelWecom">
+      <div class="settings-group">
+        <div class="settings-group-head">
+          <span class="settings-group-title">企业微信智能机器人（长连接）</span>
+          <span class="pill-muted" id="wecomStatusBadge">未配置</span>
+        </div>
+        <div class="modal-hint" id="wecomStatus">未配置。留空 Secret 表示保留已有密钥；也可用环境变量 WECOM_BOT_ID / WECOM_BOT_SECRET 兜底。</div>
+        <div class="modal-field">
+          <label for="cfgWecomBotId">Bot ID</label>
+          <input class="field" id="cfgWecomBotId" type="text" placeholder="企微智能机器人 botId" autocomplete="off" />
+        </div>
+        <div class="modal-field">
+          <label for="cfgWecomSecret">Secret</label>
+          <input class="field" id="cfgWecomSecret" type="password" placeholder="企微智能机器人 Secret" autocomplete="off" />
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-foot" id="settingsFootMain">
+      <div class="btn-grid">
+        <button class="sec-btn" id="btnClearKey" type="button">清除 Key</button>
+        <button class="pri-btn" id="btnSaveSettings" type="button">保存并生效</button>
+      </div>
+    </div>
+    <div class="settings-foot hidden" id="settingsFootWecom">
       <div class="btn-grid">
         <button class="sec-btn" id="btnClearWecom" type="button">清除 Secret</button>
         <button class="pri-btn" id="btnSaveWecom" type="button">保存企业微信</button>
@@ -1692,7 +1807,14 @@ async function loadSettings() {
     ? "企微桥运行中，修改后保存会自动重启桥。"
     : (cfg.wecom_bot_id && cfg.has_wecom_bot_secret
       ? "已配置但桥未运行（可能重连次数耗尽，或服务未以后台模式启动），请查看服务日志。"
-      : "未配置：botId 与 Secret 都填写后保存即启动。");
+      : "未配置：Bot ID 与 Secret 都填写后保存即启动。");
+  const wecomBadge = $("wecomStatusBadge");
+  if (wecomBadge) {
+    wecomBadge.textContent = cfg.wecom_running ? "运行中" : (cfg.wecom_bot_id && cfg.has_wecom_bot_secret ? "未运行" : "未配置");
+    wecomBadge.className = cfg.wecom_running ? "pill-sage" : "pill-muted";
+  }
+  const wecomDot = $("wecomTabDot");
+  if (wecomDot) wecomDot.classList.toggle("on", Boolean(cfg.wecom_running));
   $("settingsKeyStatus").textContent = cfg.has_api_key
     ? `当前已保存密钥（${cfg.api_key_masked}），保存后立即生效无需重启。`
     : "尚未配置 API Key，保存后立即生效无需重启。";
@@ -2422,10 +2544,27 @@ async function loadJobs() {
       restartBtn.className = "sec-btn";
       restartBtn.textContent = "重启生效";
       restartBtn.onclick = async () => {
+        restartBtn.disabled = true;
+        restartBtn.textContent = "重启中...";
         try {
           await api("/system/restart", { method: "POST" });
-          setToast("后端正在平滑重启，几秒后自动重连...");
-        } catch (err) { setToast(`重启失败：${err.message}`); }
+          setToast("后端正在重启，就绪后自动刷新界面...");
+          await new Promise((r) => setTimeout(r, 1200));
+          for (let i = 0; i < 25; i += 1) {
+            try {
+              const r = await fetch("/status", { cache: "no-store" });
+              if (r.ok) { location.reload(); return; }
+            } catch {}
+            await new Promise((r) => setTimeout(r, 600));
+          }
+          restartBtn.disabled = false;
+          restartBtn.textContent = "重启生效";
+          setToast("重启超时，请手动刷新或重开窗口");
+        } catch (err) {
+          restartBtn.disabled = false;
+          restartBtn.textContent = "重启生效";
+          setToast(`重启失败：${err.message}`);
+        }
       };
       actions.appendChild(restartBtn);
       card.appendChild(actions);
@@ -3754,6 +3893,22 @@ $("btnDiffDiscard").onclick = async () => {
   } catch (err) { setToast(`清理失败：${err.message}`); }
 };
 
+function switchSettingsTab(tab) {
+  $("settingsTabModelBtn").classList.toggle("active", tab === "model");
+  $("settingsTabDirsBtn").classList.toggle("active", tab === "dirs");
+  $("settingsTabWecomBtn").classList.toggle("active", tab === "wecom");
+  $("settingsPanelModel").classList.toggle("hidden", tab !== "model");
+  $("settingsPanelDirs").classList.toggle("hidden", tab !== "dirs");
+  $("settingsPanelWecom").classList.toggle("hidden", tab !== "wecom");
+  $("settingsFootMain").classList.toggle("hidden", tab === "wecom");
+  $("settingsFootWecom").classList.toggle("hidden", tab !== "wecom");
+}
+$("settingsTabModelBtn").onclick = () => switchSettingsTab("model");
+$("settingsTabDirsBtn").onclick = () => switchSettingsTab("dirs");
+$("settingsTabWecomBtn").onclick = () => switchSettingsTab("wecom");
+$("settingsModal").addEventListener("click", (ev) => {
+  if (ev.target === $("settingsModal")) $("settingsModal").classList.add("hidden");
+});
 $("btnOpenSettings").onclick = openSettings;
 $("btnCloseSettings").onclick = () => $("settingsModal").classList.add("hidden");
 $("btnSaveSettings").onclick = async () => {
