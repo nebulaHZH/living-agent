@@ -10,6 +10,7 @@ from sqlmodel import Session, select
 
 from src.domain.amygdala import _utc_now
 from src.domain.message import Message
+from src.domain.worker import WorkerJob
 
 
 class MessageRepository:
@@ -91,7 +92,19 @@ class MessageRepository:
                 channel, sid = "web", msg.session_id
             if channel == "agent" and ":" in sid:
                 agent_name, job_num = sid.split(":", 1)
-                title = f"任务 #{job_num} · {agent_name}"
+                job_title = ""
+                if job_num.isdigit():
+                    job = self.session.get(WorkerJob, int(job_num))
+                    if job is not None:
+                        raw_t = (job.title or "").strip()
+                        if not raw_t and job.prompt:
+                            first = job.prompt.strip().splitlines()[0].strip()
+                            for prefix in ("目标：", "目标:", "背景：", "背景:"):
+                                if first.startswith(prefix):
+                                    first = first[len(prefix) :].strip()
+                            raw_t = first[:18] + ("…" if len(first) > 18 else "")
+                        job_title = raw_t
+                title = job_title or f"{agent_name} 协作"
             else:
                 title = first_user_title.get(msg.session_id) or first_any_title.get(msg.session_id) or "新对话"
             sessions.append(

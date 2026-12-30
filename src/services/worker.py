@@ -83,10 +83,33 @@ def _to_text(value: str | bytes | None) -> str:
     return value or ""
 
 
+def _job_title(job: WorkerJob) -> str:
+    if (job.title or "").strip():
+        return job.title.strip()
+    first = (job.prompt or "").strip().splitlines()[0].strip() if (job.prompt or "").strip() else ""
+    for prefix in ("目标：", "目标:", "背景：", "背景:"):
+        if first.startswith(prefix):
+            first = first[len(prefix) :].strip()
+    if not first:
+        return f"{job.agent} 任务"
+    return first[:24] + ("…" if len(first) > 24 else "")
+
+
+def _is_self_repo(cwd: str) -> bool:
+    try:
+        target = Path(cwd).expanduser().resolve()
+        root = SELF_REPO_ROOT.resolve()
+        return target == root or root in target.parents
+    except OSError:
+        return False
+
+
 def _job_dict(job: WorkerJob) -> dict[str, Any]:
     return {
         "id": job.id,
         "agent": job.agent,
+        "title": _job_title(job),
+        "is_self_repo": _is_self_repo(job.cwd),
         "cwd": job.cwd,
         "prompt": job.prompt,
         "status": job.status,
@@ -251,7 +274,7 @@ class WorkerManager:
                 return True
             return False
 
-    def request_job(self, agent: str, cwd: str, prompt: str) -> dict[str, Any]:
+    def request_job(self, agent: str, cwd: str, prompt: str, title: str = "") -> dict[str, Any]:
         """创建委派任务：worktree 模式下自动隔离执行，否则创建待审批记录。"""
         agent_key = (agent or "").strip().lower()
         if agent_key not in _SUPPORTED_AGENTS:
@@ -259,6 +282,7 @@ class WorkerManager:
         task_prompt = (prompt or "").strip()
         if not task_prompt:
             raise ValueError("empty_prompt")
+        task_title = (title or "").strip()[:40]
         resolved_cwd = self._validate_cwd(cwd)
 
         if not self.auto_run_worktree:
@@ -266,6 +290,7 @@ class WorkerManager:
                 job = WorkerJobRepository(session).add_job(
                     WorkerJob(
                         agent=agent_key,
+                        title=task_title,
                         cwd=str(resolved_cwd),
                         prompt=task_prompt,
                         status="pending_approval",
@@ -282,6 +307,7 @@ class WorkerManager:
             job = repo.add_job(
                 WorkerJob(
                     agent=agent_key,
+                    title=task_title,
                     cwd=str(resolved_cwd),
                     prompt=task_prompt,
                     status="running",
@@ -453,12 +479,12 @@ class WorkerManager:
                 channel="agent",
                 session_id=f"{snapshot['agent']}:{snapshot['id']}",
                 sender=snapshot["agent"],
-                content=f"委派任务 #{snapshot['id']}（{snapshot['agent']}）已被用户拒绝：{snapshot['error']}",
+                content=f"用户拒绝了让 {snapshot['agent']} 处理「{snapshot['title']}」：{snapshot['error']}",
                 kind="event",
                 source="external",
                 priority=EventPriority.HIGH,
                 tags=["worker", snapshot["agent"], "rejected"],
-                metadata={"job_id": snapshot["id"], "status": "rejected"},
+                metadata={"job_id": snapshot["id"], "title": snapshot["title"], "status": "rejected"},
             )
         )
         return snapshot
@@ -517,12 +543,12 @@ class WorkerManager:
                 channel="agent",
                 session_id=f"{agent}:{job_id}",
                 sender=agent,
-                content=f"任务 #{job_id} 的分支 {branch_name} 已被用户批准并合并进当前分支，worktree 已清理。",
+                content=f"用户已批准把「{snapshot['title']}」的改动合并进当前分支，临时工作树已清理。",
                 kind="event",
                 source="external",
                 priority=EventPriority.HIGH,
                 tags=["worker", agent, "merged"],
-                metadata={"job_id": job_id, "status": "merged", "branch_name": branch_name},
+                metadata={"job_id": job_id, "title": snapshot["title"], "status": "merged", "branch_name": branch_name},
             )
         )
         return snapshot
@@ -557,12 +583,12 @@ class WorkerManager:
                 channel="agent",
                 session_id=f"{agent}:{job_id}",
                 sender=agent,
-                content=f"任务 #{job_id} 的隔离分支 {branch_name} 已被用户丢弃并清理。",
+                content=f"用户已丢弃「{snapshot['title']}」的改动并清理了临时工作树。",
                 kind="event",
                 source="external",
                 priority=EventPriority.HIGH,
                 tags=["worker", agent, "discarded"],
-                metadata={"job_id": job_id, "status": "discarded", "branch_name": branch_name},
+                metadata={"job_id": job_id, "title": snapshot["title"], "status": "discarded", "branch_name": branch_name},
             )
         )
         return snapshot
@@ -706,18 +732,23 @@ class WorkerManager:
                 current.diff_summary = diff_summary
             current.error = error
             current.finished_at = _utc_now().isoformat()
-            repo.save_job(current)
+            saved_job = repo.save_job(current)
+            job_title = _job_title(saved_job)
 
-        summary_parts = [f"委派任务 #{job_id}（{agent}，第 {rounds} 轮）已结束，状态：{status}。"]
-        if branch_name and status == "succeeded":
-            summary_parts.append(
-                f"隔离分支：{branch_name}（你可以先用 inspect_worker_diff 审阅代码；"
-                "若需继续修改请用 continue_worker_job，验收满意后告知用户在任务面板点「批准合并」）"
-            )
+        round_note = f"（第 {rounds} 轮）" if rounds > 1 else ""
+        if status == "succeeded":
+            summary_parts = [f"{agent} 刚把「{job_title}」{round_note}改完了。"]
+            if branch_name:
+                summary_parts.append(
+                    f"你可以调用 inspect_worker_diff(job_id={job_id}) 审阅改动；"
+                    f"还要继续改就调用 continue_worker_job(job_id={job_id})，满意了就告诉用户可以在任务面板点「批准合并」。"
+                )
+        else:
+            summary_parts = [f"{agent} 处理「{job_title}」{round_note}时出错了。"]
         if diff_summary:
-            summary_parts.append(f"累计代码改动：\n{diff_summary}")
+            summary_parts.append(f"代码改动：\n{diff_summary}")
         if output_summary or error:
-            summary_parts.append(f"输出摘要：{output_summary or error}")
+            summary_parts.append(f"回报摘要：{output_summary or error}")
         await self.on_event(
             IncomingEvent(
                 channel="agent",
@@ -730,6 +761,7 @@ class WorkerManager:
                 tags=["worker", agent, status],
                 metadata={
                     "job_id": job_id,
+                    "title": job_title,
                     "status": status,
                     "rounds": rounds,
                     "exit_code": exit_code,
@@ -768,6 +800,7 @@ class WorkerManager:
                     "type": "object",
                     "properties": {
                         "agent": {"type": "string", "enum": ["claude", "codex", "pi"], "description": "执行器名称（本机优先用 claude）"},
+                        "title": {"type": "string", "description": "一句简短人话概括这次要改什么（如「给联网工具加 HN 搜索」），便于在列表与对话中自然指代"},
                         "cwd": {"type": "string", "description": "白名单内的 Git 项目绝对路径"},
                         "prompt": {"type": "string", "description": "完整需求与验收标准（含要求编写并运行单测）"},
                     },

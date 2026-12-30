@@ -2192,7 +2192,7 @@ async function loadJobs() {
     title.style.fontSize = "12.5px";
     title.style.fontWeight = "600";
     const roundSuffix = j.rounds && j.rounds > 1 ? ` · 第 ${j.rounds} 轮` : "";
-    title.textContent = `#${j.id} ${j.agent}${roundSuffix}`;
+    title.textContent = `${j.title || `${j.agent} 任务`}${roundSuffix}`;
     const pill = document.createElement("span");
     pill.className = meta.cls;
     pill.textContent = meta.label;
@@ -2260,7 +2260,7 @@ async function loadJobs() {
       card.appendChild(actions);
     }
 
-    if (j.status === "merged") {
+    if (j.status === "merged" && j.is_self_repo) {
       const actions = document.createElement("div");
       actions.className = "btn-grid";
       const restartBtn = document.createElement("button");
@@ -3188,7 +3188,7 @@ async function openDiffModal(job) {
   $("jobListWrap").classList.add("hidden");
   $("jobDiffView").classList.remove("hidden");
   $("inspector").classList.add("diff-wide");
-  $("diffModalTitle").textContent = `#${job.id} · ${job.branch_name || job.agent}`;
+  $("diffModalTitle").textContent = job.title || job.branch_name || job.agent;
   $("diffModalMeta").textContent = "正在拉取完整 git diff...";
   $("diffFileList").innerHTML = "";
   $("diffViewer").innerHTML = "";

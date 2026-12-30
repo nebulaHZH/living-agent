@@ -89,6 +89,7 @@ def _migrate_worker_job_columns(engine: Engine) -> None:
     if not engine.dialect.name.startswith("sqlite"):
         return
     new_cols = (
+        ("title", "TEXT NOT NULL DEFAULT ''"),
         ("branch_name", "TEXT NOT NULL DEFAULT ''"),
         ("worktree_path", "TEXT NOT NULL DEFAULT ''"),
         ("base_sha", "TEXT NOT NULL DEFAULT ''"),
