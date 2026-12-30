@@ -101,10 +101,11 @@ class MindLoop:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._pending_archives: set[str] = set()
         self._debounce_buf: dict[tuple[str, str], tuple[IncomingEvent, asyncio.TimerHandle]] = {}
-        self._subscribers: dict[asyncio.Queue[dict[str, Any]], asyncio.AbstractEventLoop] = {}
+        self._subscribers: dict[asyncio.Queue[dict[str, Any]], tuple[asyncio.AbstractEventLoop, bool]] = {}
         self._tasks: list[asyncio.Task[None]] = []
         self._bubble_tasks: set[asyncio.Task[None]] = set()
         self._stop = False
+        self._activity: dict[str, Any] = {"state": "idle", "detail": "", "channel": "", "session_id": ""}
 
     def _ensure_loop_primitives(self) -> tuple[asyncio.PriorityQueue[tuple[int, int, IncomingEvent]], asyncio.Lock]:
         if self._queue is None:
@@ -113,22 +114,46 @@ class MindLoop:
             self._lock = asyncio.Lock()
         return self._queue, self._lock
 
-    def subscribe_outbox(self) -> asyncio.Queue[dict[str, Any]]:
+    def subscribe_outbox(self, *, include_status: bool = False) -> asyncio.Queue[dict[str, Any]]:
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
-        self._subscribers[q] = asyncio.get_running_loop()
+        self._subscribers[q] = (asyncio.get_running_loop(), bool(include_status))
         return q
 
     def unsubscribe_outbox(self, q: asyncio.Queue[dict[str, Any]]) -> None:
         self._subscribers.pop(q, None)
 
+    def activity_snapshot(self) -> dict[str, Any]:
+        return dict(self._activity)
+
+    def _broadcast_payload(self, payload: dict[str, Any], *, is_status: bool = False) -> None:
+        for q, (loop, wants_status) in list(self._subscribers.items()):
+            if is_status and not wants_status:
+                continue
+            try:
+                loop.call_soon_threadsafe(q.put_nowait, payload)
+            except RuntimeError:
+                self._subscribers.pop(q, None)
+
+    def _set_activity(
+        self,
+        state: str,
+        *,
+        detail: str = "",
+        channel: str = "",
+        session_id: str = "",
+    ) -> None:
+        self._activity = {
+            "state": state,
+            "detail": detail,
+            "channel": channel,
+            "session_id": session_id,
+        }
+        self._broadcast_payload({"type": "mind_status", **self._activity}, is_status=True)
+
     def _broadcast_outbox(self, item: dict[str, Any] | None) -> None:
         if not item:
             return
-        for q, loop in list(self._subscribers.items()):
-            try:
-                loop.call_soon_threadsafe(q.put_nowait, item)
-            except RuntimeError:
-                self._subscribers.pop(q, None)
+        self._broadcast_payload(item)
 
     def _schedule_delayed_bubbles(self, items: list[dict[str, Any]]) -> None:
         """后台分批延迟投递第 2~3 条气泡到 Outbox + WebSocket，不阻塞当前请求。"""
@@ -402,33 +427,47 @@ class MindLoop:
                     self._pending_archives.discard(event.scoped_session_id)
 
             think_now = now if now is not None else datetime.now().astimezone()
-            if event.kind == "sleep_consolidate":
-                archived_res = service.archive_all_overflow(
-                    keep_recent=self.history_limit,
-                    min_overflow=1,
-                    now=current_time,
-                )
-                think_res = service.think(
+            activity_label = {
+                "sleep_consolidate": "正在整理记忆…",
+                "internal_think": "正在内省…",
+                "spontaneous_think": "正在琢磨事情…",
+            }.get(event.kind, "正在思考…")
+            self._set_activity(
+                "thinking",
+                detail=activity_label,
+                channel=event.channel,
+                session_id=event.session_id,
+            )
+            try:
+                if event.kind == "sleep_consolidate":
+                    archived_res = service.archive_all_overflow(
+                        keep_recent=self.history_limit,
+                        min_overflow=1,
+                        now=current_time,
+                    )
+                    think_res = service.think(
+                        trigger_event=event,
+                        now=think_now,
+                        urgent=urgent,
+                        history_limit=self.history_limit,
+                        on_outbox=self._broadcast_outbox,
+                    )
+                    cons_res = service.consolidate_memories(now=current_time)
+                    self.dirty = False
+                    self._broadcast_outbox(think_res.get("sent_outbox"))
+                    self._schedule_delayed_bubbles(think_res.get("delayed_bubbles") or [])
+                    return {**think_res, "archived": archived_res, "consolidated": cons_res}
+
+                result = service.think(
                     trigger_event=event,
                     now=think_now,
                     urgent=urgent,
+                    min_cooldown_hours=self.proactive_cooldown_hours,
                     history_limit=self.history_limit,
                     on_outbox=self._broadcast_outbox,
                 )
-                cons_res = service.consolidate_memories(now=current_time)
-                self.dirty = False
-                self._broadcast_outbox(think_res.get("sent_outbox"))
-                self._schedule_delayed_bubbles(think_res.get("delayed_bubbles") or [])
-                return {**think_res, "archived": archived_res, "consolidated": cons_res}
-
-            result = service.think(
-                trigger_event=event,
-                now=think_now,
-                urgent=urgent,
-                min_cooldown_hours=self.proactive_cooldown_hours,
-                history_limit=self.history_limit,
-                on_outbox=self._broadcast_outbox,
-            )
+            finally:
+                self._set_activity("idle")
             if event.kind == "internal_think":
                 archived_res = service.archive_all_overflow(
                     keep_recent=self.history_limit,

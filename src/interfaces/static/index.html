@@ -442,6 +442,28 @@
     border: 1px solid transparent;
   }
   .copy-md-btn:hover { color: var(--ink); background: var(--surface-soft); border-color: var(--border); }
+  @keyframes thinkPulse {
+    0%, 80%, 100% { opacity: 0.28; transform: translateY(0); }
+    40% { opacity: 1; transform: translateY(-2px); }
+  }
+  .thinking-bubble {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 4px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .thinking-dots { display: inline-flex; gap: 4px; align-items: center; }
+  .thinking-dots span {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--amber);
+    animation: thinkPulse 1.2s infinite ease-in-out;
+  }
+  .thinking-dots span:nth-child(2) { animation-delay: 0.18s; }
+  .thinking-dots span:nth-child(3) { animation-delay: 0.36s; }
 
   .msg-event-wrap { display: flex; justify-content: center; }
   .msg-event {
@@ -1311,7 +1333,7 @@
             <span class="status-dot on" id="cardMoodDot"></span>
             <span>杏仁核 · 情绪体征</span>
           </div>
-          <span class="pill-sage">活跃</span>
+          <span class="pill-sage" id="mindStatePill">空闲</span>
         </div>
         <div class="mood-box">
           <div class="mood-box-title" id="moodHint">-</div>
@@ -1680,7 +1702,52 @@ function renderMarkdownHTML(raw) {
   return out.join("");
 }
 
+let mindActivity = { state: "idle", detail: "", channel: "", session_id: "" };
+
+function renderThinkingIndicator() {
+  const existing = $("thinkingBubble");
+  if (existing) existing.remove();
+  if (mindActivity.state !== "thinking") return;
+  const cur = scopedKey(state.channel, state.sessionId);
+  const target = mindActivity.channel && mindActivity.session_id
+    ? scopedKey(mindActivity.channel, mindActivity.session_id)
+    : "";
+  if (target && target !== cur) return;
+  const empty = $("emptyState");
+  if (empty) empty.remove();
+  const list = $("messageList");
+  const wrap = document.createElement("div");
+  wrap.className = "thinking-bubble";
+  wrap.id = "thinkingBubble";
+  wrap.innerHTML = `<div class="agent-avatar"><span class="agent-avatar-dot"></span></div><span>${mindActivity.detail || "正在思考…"}</span><span class="thinking-dots"><span></span><span></span><span></span></span>`;
+  list.appendChild(wrap);
+  const stream = $("stream");
+  stream.scrollTop = stream.scrollHeight;
+}
+
+function applyMindActivity(act) {
+  mindActivity = act || { state: "idle", detail: "", channel: "", session_id: "" };
+  const pill = $("mindStatePill");
+  if (pill) {
+    if (mindActivity.state === "thinking") {
+      pill.className = "pill-amber";
+      pill.textContent = mindActivity.detail || "思考中…";
+    } else {
+      pill.className = "pill-sage";
+      pill.textContent = "空闲";
+    }
+  }
+  if (mindActivity.state === "thinking") {
+    setToast(mindActivity.detail || "氢仔正在思考…");
+  } else {
+    setToast("Enter 发送 · Shift+Enter 换行");
+  }
+  renderThinkingIndicator();
+}
+
 function appendMessage(role, content, meta = "", isProactive = false) {
+  const thinkingEl = $("thinkingBubble");
+  if (thinkingEl) thinkingEl.remove();
   const empty = $("emptyState");
   if (empty) empty.remove();
   const list = $("messageList");
@@ -1760,6 +1827,7 @@ function appendMessage(role, content, meta = "", isProactive = false) {
 
   const stream = $("stream");
   stream.scrollTop = stream.scrollHeight;
+  if (mindActivity.state === "thinking") renderThinkingIndicator();
 }
 
 function sessionTitle(s) {
@@ -1916,6 +1984,7 @@ async function loadMessages() {
   }
   pendingUserMsgs[key] = remaining;
   renderEmptyIfNeeded();
+  renderThinkingIndicator();
 }
 
 async function switchSession(channel, sessionId) {
@@ -1930,6 +1999,7 @@ async function switchSession(channel, sessionId) {
 
 async function loadStatus() {
   const data = await api("/status");
+  if (data.activity) applyMindActivity(data.activity);
   const e = data.emotion;
   const val = Number(e.valence || 0);
   const aro = Number(e.arousal || 0);
@@ -2349,7 +2419,7 @@ async function sendCurrent() {
 
 function connectWS() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/ws`);
+  const ws = new WebSocket(`${proto}://${location.host}/ws?include_status=1`);
   ws.onopen = () => {
     $("brandDot").classList.add("on");
     $("footerDot").classList.add("on");
@@ -2364,6 +2434,13 @@ function connectWS() {
   ws.onmessage = async (ev) => {
     let item;
     try { item = JSON.parse(ev.data); } catch { return; }
+    if (item.type === "mind_status") {
+      applyMindActivity(item);
+      if (item.state === "idle") {
+        await Promise.all([loadStatus(), loadSessions()]);
+      }
+      return;
+    }
     const key = scopedKey(item.channel, item.session_id);
     const cur = scopedKey(state.channel, state.sessionId);
     if (key === cur) {

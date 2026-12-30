@@ -388,14 +388,14 @@ def create_app(
             return _outbox_dict(row)
 
     @app.websocket("/ws")
-    async def websocket_outbox(ws: WebSocket) -> None:
+    async def websocket_outbox(ws: WebSocket, include_status: bool = False) -> None:
         await ws.accept()
         with Session(target_engine) as session:
             pending = [_outbox_dict(r) for r in OutboxRepository(session).list_pending()]
         for item in pending:
             await ws.send_json(item)
 
-        queue = mind.subscribe_outbox()
+        queue = mind.subscribe_outbox(include_status=include_status)
         try:
             while True:
                 item = await queue.get()
@@ -531,7 +531,9 @@ def create_app(
                 persona_store=persona_store,
                 mind_stream_store=mind_stream_store,
             )
-            return service.get_status()
+            data = service.get_status()
+            data["activity"] = mind.activity_snapshot()
+            return data
 
     return app
 
