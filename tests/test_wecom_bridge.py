@@ -9,7 +9,7 @@ import json
 import re
 import unittest
 
-from scripts.wecom_bridge import (
+from src.interfaces.wecom_bridge import (
     BridgeConfig,
     ConnOptions,
     WecomBridge,

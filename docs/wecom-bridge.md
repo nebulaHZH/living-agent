@@ -1,6 +1,6 @@
 # 企业微信智能机器人长连接桥接
 
-`scripts/wecom_bridge.py` 主动连接 `wss://openws.work.weixin.qq.com`，只需 botId + secret，不需要公网地址或内网穿透。
+`src/interfaces/wecom_bridge.py` 主动连接 `wss://openws.work.weixin.qq.com`，只需 botId + secret，不需要公网地址或内网穿透。
 
 - 入站：企微消息 → `POST {AGENT_BASE_URL}/inbox`（`channel="wecom"`，`metadata.req_id` 为企微回调帧的 req_id）
 - 出站：轮询 `GET {AGENT_BASE_URL}/outbox?channel=wecom`，用原 req_id 回复后 `POST /outbox/{id}/ack`
@@ -19,7 +19,7 @@
 ```bash
 # 先启动 living-agent 服务，再启动桥
 export WECOM_BOT_ID=xxx WECOM_BOT_SECRET=yyy
-uv run python -m scripts.wecom_bridge
+uv run python -m src.interfaces.wecom_bridge
 ```
 
 连接参数默认值对齐官方 SDK：心跳 30s、重连退避 1s→2s→4s…上限 30s、最多重连 10 次（`ConnOptions.max_reconnect_attempts=-1` 为无限）、请求超时 10s、req_id 表上限 500。这些都可通过 `ConnOptions` 注入。

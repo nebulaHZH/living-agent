@@ -1,6 +1,7 @@
 """企业微信智能机器人「长连接」桥接：入站 → POST /inbox，出站 ← 轮询 GET /outbox?channel=wecom。
 
-用法见 scripts/WECOM_BRIDGE.md。协议字段取自 @wecom/aibot-node-sdk@1.0.7 的 README。
+启动：`uv run python -m src.interfaces.wecom_bridge`（环境变量与限制见 docs/wecom-bridge.md）。
+协议字段取自 @wecom/aibot-node-sdk@1.0.7 的 README。
 """
 
 from __future__ import annotations
