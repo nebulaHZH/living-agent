@@ -67,11 +67,21 @@ class MessageRepository:
         return self.session.exec(stmt).first()
 
     def list_sessions(self) -> list[dict[str, Any]]:
-        """按最近活跃倒序返回所有会话概要。"""
+        """按最近活跃倒序返回所有会话概要（含首条消息生成的可读标题）。"""
         stmt = select(Message).order_by(Message.id.desc())  # type: ignore[union-attr]
+        rows = list(self.session.exec(stmt).all())
+        first_user_title: dict[str, str] = {}
+        first_any_title: dict[str, str] = {}
+        for msg in reversed(rows):
+            first_line = (msg.content or "").strip().splitlines()[0].strip() if (msg.content or "").strip() else ""
+            if first_line and msg.session_id not in first_any_title:
+                first_any_title[msg.session_id] = first_line[:18] + ("…" if len(first_line) > 18 else "")
+            if first_line and msg.role == "user" and msg.session_id not in first_user_title:
+                first_user_title[msg.session_id] = first_line[:18] + ("…" if len(first_line) > 18 else "")
+
         seen: set[str] = set()
         sessions: list[dict[str, Any]] = []
-        for msg in self.session.exec(stmt).all():
+        for msg in rows:
             if msg.session_id in seen:
                 continue
             seen.add(msg.session_id)
@@ -79,17 +89,38 @@ class MessageRepository:
                 channel, sid = msg.session_id.split(":", 1)
             else:
                 channel, sid = "web", msg.session_id
+            if channel == "agent" and ":" in sid:
+                agent_name, job_num = sid.split(":", 1)
+                title = f"任务 #{job_num} · {agent_name}"
+            else:
+                title = first_user_title.get(msg.session_id) or first_any_title.get(msg.session_id) or "新对话"
             sessions.append(
                 {
                     "scoped_session_id": msg.session_id,
                     "channel": channel,
                     "session_id": sid,
+                    "title": title,
                     "last_role": msg.role,
                     "last_content": msg.content,
                     "last_at": msg.created_at,
                 }
             )
         return sessions
+
+    def delete_session(self, session_id: str) -> int:
+        """删除指定会话的所有短期消息记录。"""
+        stmt = select(Message).where(Message.session_id == session_id)
+        rows = list(self.session.exec(stmt).all())
+        if not rows:
+            return 0
+        try:
+            for row in rows:
+                self.session.delete(row)
+            self.session.commit()
+            return len(rows)
+        except Exception:
+            self.session.rollback()
+            raise
 
     def count_messages(self, session_id: str | None = None) -> int:
         """统计消息总数（可选按 session_id 过滤）。"""

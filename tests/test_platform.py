@@ -47,9 +47,16 @@ class TestPlatformAndWatcher(unittest.TestCase):
         self.assertIn("living-agent", home.text)
 
         sessions = client.get("/sessions").json()
-        keys = [s["scoped_session_id"] for s in sessions]
-        self.assertIn("web:default", keys)
-        self.assertIn("wechat:alice", keys)
+        by_key = {s["scoped_session_id"]: s for s in sessions}
+        self.assertIn("web:default", by_key)
+        self.assertIn("wechat:alice", by_key)
+        self.assertEqual(by_key["web:default"]["title"], "你好")
+        self.assertEqual(by_key["wechat:alice"]["title"], "在吗")
+
+        del_res = client.delete("/sessions", params={"channel": "wechat", "session_id": "alice"})
+        self.assertEqual(del_res.status_code, 200)
+        self.assertEqual(del_res.json()["deleted"], 1)
+        self.assertNotIn("wechat:alice", [s["scoped_session_id"] for s in client.get("/sessions").json()])
 
         msgs = client.get("/messages", params={"channel": "web", "session_id": "default"}).json()
         self.assertEqual([m["role"] for m in msgs], ["user", "assistant"])

@@ -206,19 +206,27 @@ def create_app(
     def list_sessions() -> list[dict[str, Any]]:
         with Session(target_engine) as session:
             sessions = MessageRepository(session).list_sessions()
-        if not any(s["scoped_session_id"] == "web:default" for s in sessions):
+        if not sessions:
             sessions.insert(
                 0,
                 {
                     "scoped_session_id": "web:default",
                     "channel": "web",
                     "session_id": "default",
+                    "title": "新对话",
                     "last_role": "",
                     "last_content": "",
                     "last_at": "",
                 },
             )
         return sessions
+
+    @app.delete("/sessions")
+    def delete_session(channel: str = "web", session_id: str = "default") -> dict[str, Any]:
+        scoped = f"{channel.strip() or 'web'}:{session_id.strip() or 'default'}"
+        with Session(target_engine) as session:
+            deleted = MessageRepository(session).delete_session(scoped)
+        return {"deleted": deleted, "scoped_session_id": scoped}
 
     @app.get("/messages")
     def list_messages(

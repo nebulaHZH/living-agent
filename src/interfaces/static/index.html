@@ -188,6 +188,17 @@
     border-color: var(--border);
     box-shadow: var(--shadow-sm);
   }
+  .session-top-right { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .session-del-btn {
+    opacity: 0;
+    font-size: 13px;
+    line-height: 1;
+    padding: 1px 4px;
+    border-radius: 4px;
+    color: var(--subtle);
+  }
+  .session-item:hover .session-del-btn { opacity: 1; }
+  .session-del-btn:hover { color: #b71c1c; background: rgba(183, 28, 28, 0.08); }
   .session-top {
     display: flex;
     align-items: center;
@@ -1185,14 +1196,6 @@
       <span>新建会话</span>
     </button>
 
-    <div class="new-form hidden" id="newSessionForm">
-      <div class="new-form-row">
-        <input class="field" id="newChannel" value="web" placeholder="渠道 (web/wechat)" />
-        <input class="field" id="newSid" placeholder="会话ID" />
-      </div>
-      <button class="sec-btn" id="btnOpenSession">打开会话</button>
-    </div>
-
     <div class="divider"></div>
 
     <div class="section-label">
@@ -1759,6 +1762,62 @@ function appendMessage(role, content, meta = "", isProactive = false) {
   stream.scrollTop = stream.scrollHeight;
 }
 
+function sessionTitle(s) {
+  if (s && s.title) return s.title;
+  if (s && s.channel === "agent" && s.session_id && s.session_id.includes(":")) {
+    const [ag, jid] = s.session_id.split(":", 2);
+    return `任务 #${jid} · ${ag}`;
+  }
+  return "新对话";
+}
+
+function updateActiveHeaderTitle() {
+  const cur = scopedKey(state.channel, state.sessionId);
+  const hit = state.sessions.find((x) => x.scoped_session_id === cur);
+  $("activeTitle").textContent = sessionTitle(hit || { channel: state.channel, session_id: state.sessionId, title: "新对话" });
+}
+
+async function deleteSessionItem(s, ev) {
+  ev.stopPropagation();
+  const title = sessionTitle(s);
+  if (!window.confirm(`确定删除会话「${title}」吗？（只删短期记录，不影响海马体长期记忆）`)) return;
+  try {
+    await api(`/sessions?channel=${encodeURIComponent(s.channel)}&session_id=${encodeURIComponent(s.session_id)}`, {
+      method: "DELETE",
+    });
+    const key = s.scoped_session_id;
+    delete state.unread[key];
+    delete pendingUserMsgs[key];
+    state.sessions = state.sessions.filter((x) => x.scoped_session_id !== key);
+    if (scopedKey(state.channel, state.sessionId) === key) {
+      if (state.sessions.length) {
+        await switchSession(state.sessions[0].channel, state.sessions[0].session_id);
+      } else {
+        await createNewSession();
+      }
+    } else {
+      renderSessions();
+    }
+    setToast(`已删除会话「${title}」`);
+  } catch (err) {
+    setToast(`删除失败：${err.message}`);
+  }
+}
+
+async function createNewSession() {
+  const curKey = scopedKey(state.channel, state.sessionId);
+  const curObj = state.sessions.find((x) => x.scoped_session_id === curKey);
+  const hasMessages = $("messageList").querySelector(".msg-user, .msg-agent") !== null;
+  if (state.channel === "web" && !hasMessages && curObj && !curObj.last_content) {
+    $("composerInput").focus();
+    setToast("已在新的空白对话中");
+    return;
+  }
+  const newSid = `s_${Date.now().toString(36)}`;
+  await switchSession("web", newSid);
+  $("composerInput").focus();
+}
+
 function renderSessions() {
   const cur = scopedKey(state.channel, state.sessionId);
   const box = $("sessionList");
@@ -1775,7 +1834,7 @@ function renderSessions() {
     nameWrap.className = "session-name-wrap";
     const name = document.createElement("span");
     name.className = "session-name";
-    name.textContent = key;
+    name.textContent = sessionTitle(s);
     const pill = document.createElement("span");
     pill.className = "chan-pill";
     pill.textContent = channelLabel(s.channel);
@@ -1783,17 +1842,26 @@ function renderSessions() {
     nameWrap.appendChild(pill);
     top.appendChild(nameWrap);
 
+    const right = document.createElement("div");
+    right.className = "session-top-right";
     if (state.unread[key]) {
       const badge = document.createElement("span");
       badge.className = "unread-badge tabular";
       badge.textContent = String(state.unread[key]);
-      top.appendChild(badge);
+      right.appendChild(badge);
     } else if (s.last_at) {
       const t = document.createElement("span");
       t.className = "session-time tabular";
       t.textContent = formatLocalTime(s.last_at);
-      top.appendChild(t);
+      right.appendChild(t);
     }
+    const delBtn = document.createElement("span");
+    delBtn.className = "session-del-btn";
+    delBtn.title = "删除该会话";
+    delBtn.textContent = "×";
+    delBtn.onclick = (ev) => deleteSessionItem(s, ev);
+    right.appendChild(delBtn);
+    top.appendChild(right);
 
     const preview = document.createElement("div");
     preview.className = "session-preview";
@@ -1802,6 +1870,7 @@ function renderSessions() {
     btn.appendChild(preview);
     box.appendChild(btn);
   }
+  updateActiveHeaderTitle();
 }
 
 async function loadSessions() {
@@ -1812,6 +1881,7 @@ async function loadSessions() {
       scoped_session_id: cur,
       channel: state.channel,
       session_id: state.sessionId,
+      title: "新对话",
       last_content: "",
       last_at: "",
     });
@@ -1852,7 +1922,7 @@ async function switchSession(channel, sessionId) {
   state.channel = channel;
   state.sessionId = sessionId;
   delete state.unread[scopedKey(channel, sessionId)];
-  $("activeTitle").textContent = scopedKey(channel, sessionId);
+  updateActiveHeaderTitle();
   $("activeChannel").textContent = channelLabel(channel);
   renderSessions();
   await loadMessages();
@@ -2310,13 +2380,7 @@ function connectWS() {
   };
 }
 
-$("btnToggleNew").onclick = () => $("newSessionForm").classList.toggle("hidden");
-$("btnOpenSession").onclick = () => {
-  const c = $("newChannel").value.trim() || "web";
-  const s = $("newSid").value.trim() || "default";
-  $("newSessionForm").classList.add("hidden");
-  switchSession(c, s);
-};
+$("btnToggleNew").onclick = createNewSession;
 $("btnRefreshSessions").onclick = loadSessions;
 $("btnToggleInspector").onclick = () => $("inspector").classList.toggle("hidden");
 $("moodPillBtn").onclick = () => {
