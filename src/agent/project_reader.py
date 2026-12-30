@@ -95,6 +95,10 @@ class ProjectReader:
         target = self._resolve(path)
         if not target.is_dir():
             target = target.parent
+        extra: dict[str, Any] = {"encoding": "utf-8", "errors": "replace"}
+        no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if no_window:
+            extra["creationflags"] = no_window
         status_proc = subprocess.run(
             ["git", "status", "-sb"],
             cwd=str(target),
@@ -102,6 +106,7 @@ class ProjectReader:
             capture_output=True,
             timeout=5,
             check=False,
+            **extra,
         )
         if status_proc.returncode != 0:
             return {"path": str(target), "is_git_repo": False, "error": status_proc.stderr.strip()}
@@ -112,6 +117,7 @@ class ProjectReader:
             capture_output=True,
             timeout=5,
             check=False,
+            **extra,
         )
         return {
             "path": str(target),

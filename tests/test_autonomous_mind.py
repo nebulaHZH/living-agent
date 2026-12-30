@@ -407,8 +407,8 @@ class TestAutonomousMind(unittest.TestCase):
             mind_stream_store=stream,
         )
 
-        # 夜间（23:30）不累积也不触发
-        t_night = datetime(2026, 3, 2, 23, 30, tzinfo=timezone.utc)
+        # 睡眠时段（02:00–07:00，例如 02:30 起）不累积也不触发
+        t_night = datetime(2026, 3, 2, 2, 30, tzinfo=timezone.utc)
         self.assertEqual(loop.heartbeat_tick(t_night), [])
         self.assertEqual(loop.heartbeat_tick(t_night + timedelta(hours=2)), [])
         self.assertEqual(loop.wander_impulse, 0.0)

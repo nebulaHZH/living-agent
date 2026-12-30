@@ -389,6 +389,30 @@ class TestWorkerManager(unittest.TestCase):
         self.assertEqual(turn["steps"][1]["output"], "1 passed")
         self.assertEqual(client.get("/jobs/999/conversation").status_code, 404)
 
+    def test_agy_cli_cmd_building_and_continue(self) -> None:
+        import os
+        from src.services.worker import _build_cli_cmd
+
+        old_env = {k: os.environ.pop(k, None) for k in ("AGY_MODE", "AGY_MODEL", "AGY_EFFORT")}
+        try:
+            self.assertEqual(
+                _build_cli_cmd("agy", "修复 bug"),
+                ["agy", "--mode", "accept-edits", "-p", "修复 bug"],
+            )
+            os.environ["AGY_MODE"] = "auto"
+            os.environ["AGY_MODEL"] = "Gemini 4 Neon"
+            os.environ["AGY_EFFORT"] = "medium"
+            self.assertEqual(
+                _build_cli_cmd("agy", "继续完善测试", resume=True),
+                ["agy", "--mode", "auto", "--model", "Gemini 4 Neon", "--effort", "medium", "--continue", "-p", "继续完善测试"],
+            )
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
 
 if __name__ == "__main__":
     unittest.main()

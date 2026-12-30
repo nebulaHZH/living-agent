@@ -148,7 +148,7 @@ class EmotionState(SQLModel, table=True):
     def speech_directive(self, local_hour: int | None = None) -> str:
         """将内部状态映射为供脑决策的行为倾向（不暴露数值给嘴）。"""
         hints: list[str] = []
-        if self.energy <= 0.35 or (local_hour is not None and (local_hour >= 23 or local_hour < 7)):
+        if self.energy <= 0.35 or (local_hour is not None and (2 <= local_hour < 7)):
             hints.append("精力偏低，回复尽量一行以内，犯懒时可以少说或只回一两个字")
         elif self.energy >= 0.75 and self.valence >= 0.2:
             hints.append("精力挺足，聊到兴头上可以拆成 2~3 条短气泡连发")

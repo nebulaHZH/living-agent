@@ -29,7 +29,7 @@ TraceCallback = Callable[[dict[str, Any]], None]
 AllowedDirsProvider = Callable[[], list[str | Path]]
 
 SELF_REPO_ROOT = Path(__file__).resolve().parents[2]
-_SUPPORTED_AGENTS = {"claude", "codex", "pi"}
+_SUPPORTED_AGENTS = {"claude", "codex", "pi", "agy"}
 _WORKTREE_ROOT_NAME = ".living-agent-worktrees"
 
 
@@ -73,7 +73,41 @@ def _build_cli_cmd(agent: str, prompt: str, *, session_id: str = "", resume: boo
             cmd.append("--continue")
         cmd.append(prompt)
         return cmd
+    if agent == "agy":
+        mode = os.environ.get("AGY_MODE", "").strip() or "accept-edits"
+        cmd = ["agy", "--mode", mode]
+        model = os.environ.get("AGY_MODEL", "").strip()
+        effort = os.environ.get("AGY_EFFORT", "").strip()
+        if model:
+            cmd.extend(["--model", model])
+        if effort:
+            cmd.extend(["--effort", effort])
+        if resume:
+            cmd.append("--continue")
+        cmd.extend(["-p", prompt])
+        return cmd
     raise ValueError(f"unsupported_agent: {agent}")
+
+
+def _resolve_cli_executable(name: str) -> str:
+    """解析 CLI 可执行文件路径（支持 Windows .CMD/.EXE 及 agy / npm 全局目录兜底）。"""
+    found = shutil.which(name)
+    if found:
+        return found
+    candidates: list[Path] = []
+    if name == "agy":
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app:
+            candidates.append(Path(local_app) / "agy" / "bin" / "agy.exe")
+        candidates.append(Path.home() / ".local" / "bin" / "agy")
+    appdata = os.environ.get("APPDATA", "").strip()
+    if appdata:
+        npm_dir = Path(appdata) / "npm"
+        candidates.extend([npm_dir / f"{name}.cmd", npm_dir / f"{name}.exe"])
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return name
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -310,6 +344,28 @@ class WorkerManager:
         self._git_runner = git_runner or subprocess.run
         self._tasks: set[asyncio.Task[None]] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._recover_stale_jobs()
+
+    def _recover_stale_jobs(self) -> int:
+        """启动时清理上次进程退出/重启遗留的僵尸 running 任务，避免前端永久显示执行中。"""
+        now_iso = _utc_now().isoformat()
+        recovered = 0
+        try:
+            with Session(self.engine) as session:
+                repo = WorkerJobRepository(session)
+                for job in repo.list_jobs(limit=100, status="running"):
+                    job.status = "failed"
+                    job.error = job.error or "interrupted_by_restart"
+                    job.finished_at = now_iso
+                    conv = list(job.conversation or [])
+                    if conv and conv[-1].get("status") == "running":
+                        conv[-1] = {**conv[-1], "status": "failed", "error": job.error, "finished_at": now_iso}
+                        job.conversation = conv
+                    repo.save_job(job)
+                    recovered += 1
+        except Exception:
+            pass
+        return recovered
 
     @classmethod
     def from_env(
@@ -375,6 +431,13 @@ class WorkerManager:
         return target
 
     def _git(self, args: list[str], cwd: Path, *, timeout: int = 30) -> subprocess.CompletedProcess[str]:
+        extra: dict[str, Any] = {}
+        if self._git_runner is subprocess.run:
+            extra["encoding"] = "utf-8"
+            extra["errors"] = "replace"
+            no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            if no_window:
+                extra["creationflags"] = no_window
         return self._git_runner(
             ["git", *args],
             cwd=str(cwd),
@@ -382,6 +445,7 @@ class WorkerManager:
             capture_output=True,
             timeout=timeout,
             check=False,
+            **extra,
         )
 
     def _find_git_root(self, cwd: Path) -> Path | None:
@@ -462,7 +526,7 @@ class WorkerManager:
                     cwd=str(resolved_cwd),
                     prompt=task_prompt,
                     status="running",
-                    session_id=str(uuid.uuid4()) if agent_key in ("claude", "pi") else "",
+                    session_id=str(uuid.uuid4()) if agent_key in ("claude", "pi", "agy") else "",
                     rounds=1,
                     started_at=now_iso,
                     conversation=[_make_turn(1, task_prompt, status="running", started_at=now_iso)],
@@ -892,17 +956,26 @@ class WorkerManager:
                     error = str(exc)
 
         parser = _ClaudeStreamParser()
+        exec_cmd = list(cmd)
+        if not self._custom_runner and exec_cmd:
+            exec_cmd[0] = _resolve_cli_executable(exec_cmd[0])
         if not error:
             if not self._custom_runner and agent == "claude":
                 raw_lines: list[str] = []
 
                 async def _invoke_streaming() -> tuple[int, str, str]:
+                    extra: dict[str, Any] = {}
+                    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                    if no_window:
+                        extra["creationflags"] = no_window
                     proc = await asyncio.create_subprocess_exec(
-                        *cmd,
+                        *exec_cmd,
                         cwd=str(exec_cwd),
+                        stdin=asyncio.subprocess.DEVNULL,
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE,
                         limit=4 * 1024 * 1024,
+                        **extra,
                     )
                     assert proc.stdout is not None and proc.stderr is not None
 
@@ -956,13 +1029,22 @@ class WorkerManager:
                     error = str(exc)
             else:
                 def _invoke() -> subprocess.CompletedProcess[str]:
+                    extra: dict[str, Any] = {}
+                    if not self._custom_runner:
+                        extra["stdin"] = subprocess.DEVNULL
+                        extra["encoding"] = "utf-8"
+                        extra["errors"] = "replace"
+                        no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                        if no_window:
+                            extra["creationflags"] = no_window
                     return self._runner(
-                        cmd,
+                        exec_cmd,
                         cwd=str(exec_cwd),
                         text=True,
                         capture_output=True,
                         timeout=self.timeout_seconds,
                         check=False,
+                        **extra,
                     )
 
                 try:
@@ -1130,7 +1212,7 @@ class WorkerManager:
                 parameters={
                     "type": "object",
                     "properties": {
-                        "agent": {"type": "string", "enum": ["claude", "codex", "pi"], "description": "执行器名称（本机优先用 claude）"},
+                        "agent": {"type": "string", "enum": ["claude", "codex", "pi", "agy"], "description": "执行器名称（支持 claude / codex / pi / agy）"},
                         "title": {"type": "string", "description": "一句简短人话概括这次要改什么（如「给联网工具加 HN 搜索」），便于在列表与对话中自然指代"},
                         "cwd": {"type": "string", "description": "白名单内的 Git 项目绝对路径"},
                         "prompt": {"type": "string", "description": "完整需求与验收标准（含要求编写并运行单测）"},

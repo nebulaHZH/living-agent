@@ -17,7 +17,7 @@ from src.agent.llm import LLMClient, ToolSpec
 from src.agent.persona import MindStreamStore, PersonaStore
 from src.domain.amygdala import _utc_now
 from src.domain.event import EventPriority, IncomingEvent
-from src.services.living import LivingAgentService, _default_mind_stream_store, _outbox_dict
+from src.services.living import LivingAgentService, _default_mind_stream_store, _is_quiet_hour, _outbox_dict
 from src.storage.repositories import AmygdalaRepository, MessageRepository, OutboxRepository
 
 logger = logging.getLogger(__name__)
@@ -48,6 +48,7 @@ class MindLoop:
         idle_think_range: tuple[float, float] = (0.5, 20.0),
         heartbeat_interval_seconds: float = 15.0,
         sleep_hour: int = 3,
+        quiet_hours: tuple[int, int] = (2, 7),
         history_limit: int = 12,
         archive_min_overflow: int = 6,
         proactive_cooldown_hours: float = 0.15,
@@ -70,6 +71,7 @@ class MindLoop:
         )
         self.heartbeat_interval_seconds = heartbeat_interval_seconds
         self.sleep_hour = sleep_hour
+        self.quiet_hours = (int(quiet_hours[0]), int(quiet_hours[1]))
         self.history_limit = max(1, int(history_limit))
         self.archive_min_overflow = max(1, int(archive_min_overflow))
         self.proactive_cooldown_hours = max(0.0, float(proactive_cooldown_hours))
@@ -360,14 +362,14 @@ class MindLoop:
                 scheduled.append("idle_think")
                 return scheduled
 
-        # 白天清醒时段（08:00–23:00）的仿生心理冲动累积：非固定周期、自然起念
+        # 清醒时段（默认 07:00–次日 02:00，避开 quiet_hours 睡眠窗）的仿生心理冲动累积
         prev_hb = self._last_heartbeat_at
         self._last_heartbeat_at = current_time
         if (
             self.enable_spontaneous
             and (self.daily_wander_budget is None or self.daily_wander_budget > 0)
             and prev_hb is not None
-            and 8 <= local_time.hour < 23
+            and not _is_quiet_hour(local_time, self.quiet_hours)
         ):
             if self.wander_date != today:
                 self.wander_date = today
@@ -499,6 +501,7 @@ class MindLoop:
                         trigger_event=think_event,
                         now=think_now,
                         urgent=urgent,
+                        quiet_hours=self.quiet_hours,
                         history_limit=self.history_limit,
                         on_outbox=self._broadcast_outbox,
                     )
@@ -512,6 +515,7 @@ class MindLoop:
                     trigger_event=think_event,
                     now=think_now,
                     urgent=urgent,
+                    quiet_hours=self.quiet_hours,
                     min_cooldown_hours=self.proactive_cooldown_hours,
                     history_limit=self.history_limit,
                     on_outbox=self._broadcast_outbox,
