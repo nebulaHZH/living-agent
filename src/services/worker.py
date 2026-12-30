@@ -31,9 +31,25 @@ _SUPPORTED_AGENTS = {"claude", "codex", "pi"}
 _WORKTREE_ROOT_NAME = ".living-agent-worktrees"
 
 
+_CLAUDE_ALLOWED_TOOLS = (
+    "Read,Edit,Write,Glob,Grep,"
+    "Bash(uv run python -m unittest *),"
+    "Bash(pytest *),"
+    "Bash(git status*),"
+    "Bash(git diff*)"
+)
+
+
 def _build_cli_cmd(agent: str, prompt: str, *, session_id: str = "", resume: bool = False) -> list[str]:
     if agent == "claude":
-        cmd = ["claude", "-p", "--permission-mode", "acceptEdits"]
+        cmd = [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "acceptEdits",
+            "--allowedTools",
+            _CLAUDE_ALLOWED_TOOLS,
+        ]
         if session_id:
             cmd.extend(["--resume" if resume else "--session-id", session_id])
         cmd.append(prompt)

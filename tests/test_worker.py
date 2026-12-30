@@ -69,7 +69,9 @@ class TestWorkerManager(unittest.TestCase):
             await wm.wait_all()
 
         asyncio.run(_run())
-        self.assertEqual(calls[0][0], ["claude", "-p", "--permission-mode", "acceptEdits", "运行单测并总结"])
+        self.assertEqual(calls[0][0][:4], ["claude", "-p", "--permission-mode", "acceptEdits"])
+        self.assertIn("--allowedTools", calls[0][0])
+        self.assertEqual(calls[0][0][-1], "运行单测并总结")
         self.assertEqual(calls[0][1], str(self.allowed.resolve()))
 
         jobs = wm.list_jobs()
