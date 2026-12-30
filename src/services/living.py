@@ -691,6 +691,7 @@ class LivingAgentService:
             f"{persona_text}\n\n"
             "---\n"
             "直接输出你要发给对方的话（不要 JSON）。"
+            "聊天框支持 Markdown 渲染（内容较长或含代码/要点时可直接用分段、列表、加粗、行内代码等）。"
             + ("" if is_work_mode else "想分两三条短消息连发时用空行隔开（最多 3 条）。")
         )
         intent_lines = [f"怎么回：act={act}，篇幅={length}"]
