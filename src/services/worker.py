@@ -27,7 +27,7 @@ EventCallback = Callable[[IncomingEvent], Awaitable[Any]]
 AllowedDirsProvider = Callable[[], list[str | Path]]
 
 SELF_REPO_ROOT = Path(__file__).resolve().parents[2]
-_SUPPORTED_AGENTS = {"claude", "codex"}
+_SUPPORTED_AGENTS = {"claude", "codex", "pi"}
 _WORKTREE_ROOT_NAME = ".living-agent-worktrees"
 
 
@@ -40,6 +40,18 @@ def _build_cli_cmd(agent: str, prompt: str, *, session_id: str = "", resume: boo
         return cmd
     if agent == "codex":
         return ["codex", "exec", "--full-auto", prompt]
+    if agent == "pi":
+        cmd = ["pi", "-p", "--mode", "json"]
+        provider = os.environ.get("PI_PROVIDER", "").strip()
+        model = os.environ.get("PI_MODEL", "").strip()
+        if provider:
+            cmd.extend(["--provider", provider])
+        if model:
+            cmd.extend(["--model", model])
+        if resume:
+            cmd.append("--continue")
+        cmd.append(prompt)
+        return cmd
     raise ValueError(f"unsupported_agent: {agent}")
 
 
@@ -257,7 +269,7 @@ class WorkerManager:
                     cwd=str(resolved_cwd),
                     prompt=task_prompt,
                     status="running",
-                    session_id=str(uuid.uuid4()) if agent_key == "claude" else "",
+                    session_id=str(uuid.uuid4()) if agent_key in ("claude", "pi") else "",
                     rounds=1,
                     started_at=_utc_now().isoformat(),
                 )
@@ -739,7 +751,7 @@ class WorkerManager:
                 parameters={
                     "type": "object",
                     "properties": {
-                        "agent": {"type": "string", "enum": ["claude", "codex"], "description": "执行器名称（本机优先用 claude）"},
+                        "agent": {"type": "string", "enum": ["claude", "codex", "pi"], "description": "执行器名称（本机优先用 claude）"},
                         "cwd": {"type": "string", "description": "白名单内的 Git 项目绝对路径"},
                         "prompt": {"type": "string", "description": "完整需求与验收标准（含要求编写并运行单测）"},
                     },
