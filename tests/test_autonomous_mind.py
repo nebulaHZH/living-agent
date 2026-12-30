@@ -479,6 +479,74 @@ class TestAutonomousMind(unittest.TestCase):
                 ["行，我现在就开分支写。", "搞定了，feat/pi-worker 分支和 MR 已提交。"],
             )
 
+    def test_session_target_routing_prevents_crosstalk_and_agent_hijack(self) -> None:
+        t0 = datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc)
+
+        async def _run() -> None:
+            loop = MindLoop(self.engine, lambda: self.llm, debounce_seconds=0.5, idle_think_minutes=0.5)
+            loop.last_active_target = ("web", "room-old")
+            loop.dirty = True
+            loop.last_active_at = t0 - timedelta(minutes=5)
+
+            # 1) submit() 切到新会话 room-new 时立刻更新 last_active_target，且防抖/持锁期间心跳不抢跑
+            await loop.submit(IncomingEvent("web", "room-new", "新会话消息", created_at=t0))
+            self.assertEqual(loop.last_active_target, ("web", "room-new"))
+            self.assertEqual(loop.heartbeat_tick(t0 + timedelta(minutes=5)), [])
+
+            # 取消防抖并持锁模拟思考中，心跳仍不应抢跑入队
+            for _, h in loop._debounce_buf.values():
+                h.cancel()
+            loop._debounce_buf.clear()
+            _, lock = loop._ensure_loop_primitives()
+            async with lock:
+                self.assertEqual(loop.heartbeat_tick(t0 + timedelta(minutes=5)), [])
+
+            # 2) worker (channel="agent") 回调不得覆盖 last_active_target，且回复应回到 room-new
+            self.llm.next_decision = {
+                "thought": "汇报任务完成",
+                "should_send": True,
+                "reply_message": "job #7 改完了",
+            }
+            res = loop.process_one(
+                IncomingEvent(
+                    channel="agent",
+                    session_id="claude:7",
+                    sender="claude",
+                    content="claude 刚把任务改完了",
+                    kind="event",
+                    source="external",
+                    created_at=t0 + timedelta(minutes=1),
+                ),
+                now=t0 + timedelta(minutes=1),
+            )
+            self.assertEqual(loop.last_active_target, ("web", "room-new"))
+            assert res["sent_outbox"] is not None
+            self.assertEqual(res["sent_outbox"]["channel"], "web")
+            self.assertEqual(res["sent_outbox"]["session_id"], "room-new")
+
+            # 3) 重启重建 MindLoop 时应从数据库恢复最近的用户会话（忽略 agent: 会话）
+            with Session(self.engine) as session:
+                MessageRepository(session).add_message(
+                    session_id="agent:claude:7", role="assistant", content="旧子代理消息", now=t0 + timedelta(minutes=2)
+                )
+            restarted = MindLoop(self.engine, lambda: self.llm)
+            self.assertEqual(restarted.last_active_target, ("web", "room-new"))
+
+            # 4) 手动 /think 也应作用于 last_active_target 而不是写死 web:default
+            app = create_app(engine=self.engine, llm=self.llm, enable_background=False)
+            self.llm.next_decision = {
+                "thought": "手动内省",
+                "should_send": True,
+                "reply_message": "内省结果",
+            }
+            client = TestClient(app)
+            think_resp = client.post("/think")
+            self.assertEqual(think_resp.status_code, 200)
+            sent = think_resp.json()["sent_outbox"]
+            self.assertEqual((sent["channel"], sent["session_id"]), ("web", "room-new"))
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

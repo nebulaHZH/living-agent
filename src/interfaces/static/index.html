@@ -958,6 +958,116 @@
     font-size: 11.5px;
     line-height: 1.5;
   }
+  .trace-view {
+    flex: 1;
+    min-width: 0;
+    min-height: 240px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 4px 2px;
+  }
+  .trace-turn {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .trace-turn-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .trace-msg {
+    border-radius: 10px;
+    padding: 9px 11px;
+    font-size: 12.5px;
+    line-height: 1.6;
+    word-break: break-word;
+  }
+  .trace-msg.from-host {
+    background: var(--sidebar);
+    border: 1px solid var(--border);
+  }
+  .trace-msg.from-worker {
+    background: #faf9f5;
+    border: 1px solid var(--border);
+  }
+  .trace-msg.is-error {
+    border-color: rgba(186, 26, 26, 0.35);
+    background: rgba(186, 26, 26, 0.05);
+    color: var(--red);
+  }
+  .trace-role {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    margin-bottom: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .trace-tools {
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--canvas);
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+  .trace-tools summary {
+    cursor: pointer;
+    color: var(--muted);
+    font-weight: 500;
+    user-select: none;
+  }
+  .trace-step-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .trace-step {
+    border-top: 1px dashed var(--border);
+    padding-top: 6px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+  }
+  .trace-step-head {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .trace-tool-tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--surface-soft);
+    color: var(--ink);
+  }
+  .trace-tool-tag.err { background: rgba(186, 26, 26, 0.12); color: var(--red); }
+  .trace-step-summary { color: var(--ink); word-break: break-all; }
+  .trace-step-out {
+    margin: 4px 0 0;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    max-height: 180px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 11px;
+    color: var(--muted);
+  }
   .diff-line { padding: 0 10px; white-space: pre; }
   .diff-add { background: #e8f5e9; color: #1b5e20; }
   .diff-del { background: #ffebee; color: #b71c1c; }
@@ -1409,22 +1519,27 @@
         <div class="diff-toolbar">
           <div class="diff-toolbar-group">
             <button class="icon-btn" id="btnCloseDiff" type="button">← 列表</button>
-            <button class="icon-btn" id="btnToggleDiffTree" type="button">收起文件树</button>
-            <span id="diffModalTitle" style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">代码 Diff</span>
+            <div class="segmented" style="flex-shrink:0;">
+              <button class="seg-btn" id="btnJobSubTrace" type="button">交互过程</button>
+              <button class="seg-btn active" id="btnJobSubDiff" type="button">代码 Diff</button>
+            </div>
+            <span id="diffModalTitle" style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">任务详情</span>
           </div>
           <div class="diff-toolbar-group">
+            <button class="icon-btn" id="btnToggleDiffTree" type="button">收起文件树</button>
             <button class="icon-btn" id="btnToggleFullFile" type="button">看完整文件</button>
             <button class="icon-btn" id="btnToggleDiffMode" type="button">切换单栏</button>
             <button class="icon-btn" id="btnToggleDiffFull" type="button">全屏</button>
           </div>
         </div>
         <div class="diff-meta-line" id="diffModalMeta">加载中...</div>
-        <div class="diff-workspace">
+        <div class="trace-view hidden" id="jobTraceView"></div>
+        <div class="diff-workspace" id="diffWorkspace">
           <div class="diff-tree" id="diffFileList"></div>
           <div class="diff-viewer" id="diffViewer"></div>
         </div>
         <button class="pri-btn hidden" id="btnInsertComments" type="button" style="width:100%;background:#2b547e;">填入对话框（0 条评论）</button>
-        <div class="btn-grid">
+        <div class="btn-grid" id="diffMergeActions">
           <button class="sec-btn" id="btnDiffDiscard" type="button">丢弃清理</button>
           <button class="pri-btn" id="btnDiffMerge" type="button">批准合并</button>
         </div>
@@ -2226,12 +2341,19 @@ async function loadJobs() {
     }
 
     if (waitingMerge) {
+      const inspectRow = document.createElement("div");
+      inspectRow.className = "btn-grid";
+      const traceBtn = document.createElement("button");
+      traceBtn.className = "sec-btn";
+      traceBtn.textContent = "查看交互过程";
+      traceBtn.onclick = () => openJobDetail(j, "trace");
       const diffBtn = document.createElement("button");
       diffBtn.className = "sec-btn";
-      diffBtn.style.width = "100%";
       diffBtn.textContent = "查看代码 Diff";
-      diffBtn.onclick = () => openDiffModal(j);
-      card.appendChild(diffBtn);
+      diffBtn.onclick = () => openJobDetail(j, "diff");
+      inspectRow.appendChild(traceBtn);
+      inspectRow.appendChild(diffBtn);
+      card.appendChild(inspectRow);
 
       const actions = document.createElement("div");
       actions.className = "btn-grid";
@@ -2258,6 +2380,13 @@ async function loadJobs() {
       actions.appendChild(mergeBtn);
       actions.appendChild(discardBtn);
       card.appendChild(actions);
+    } else {
+      const traceBtn = document.createElement("button");
+      traceBtn.className = "sec-btn";
+      traceBtn.style.width = "100%";
+      traceBtn.textContent = j.status === "running" ? "查看实时交互过程" : "查看交互过程";
+      traceBtn.onclick = () => openJobDetail(j, "trace");
+      card.appendChild(traceBtn);
     }
 
     if (j.status === "merged" && j.is_self_repo) {
@@ -2441,6 +2570,13 @@ function connectWS() {
       }
       return;
     }
+    if (item.type === "worker_trace") {
+      handleWorkerTraceEvent(item);
+      if (item.event === "round_end") {
+        await loadJobs();
+      }
+      return;
+    }
     const key = scopedKey(item.channel, item.session_id);
     const cur = scopedKey(state.channel, state.sessionId);
     if (key === cur) {
@@ -2515,6 +2651,10 @@ let activeDiffJob = null;
 let parsedDiffFiles = [];
 let selectedDiffFile = "";
 let reviewContext = null;
+let jobDetailTab = "diff"; // "trace" | "diff"
+let activeJobTurns = [];
+let activeJobHasDiff = false;
+let activeJobDiffLoaded = false;
 let diffViewMode = "split"; // "split" (旧|新并排) | "unified" (单栏) | "full" (完整原文件)
 let lastDiffMode = "split";
 let diffTreeCollapsed = false;
@@ -2676,17 +2816,20 @@ function handleTextSelectionPopup() {
     }
   }
 
-  // 2) 对话内容划选
+  // 2) 对话内容或任务交互记录划选
   const msgList = $("messageList");
-  if (msgList && msgList.contains(common)) {
+  const traceView = $("jobTraceView");
+  if ((msgList && msgList.contains(common)) || (traceView && traceView.contains(common))) {
+    const fromTrace = Boolean(traceView && traceView.contains(common) && activeDiffJob);
     showSelectionPop(rect, "引用回复", () => {
       hideSelectionPop();
       sel.removeAllRanges();
       const quoted = text.split("\n").slice(0, 10).map((l) => `> ${l}`).join("\n");
+      const prefix = fromTrace ? `[任务 #${activeDiffJob.id}]\n` : "";
       const input = $("composerInput");
-      input.value = input.value.trim() ? `${input.value.trim()}\n\n${quoted}\n` : `${quoted}\n`;
+      input.value = input.value.trim() ? `${input.value.trim()}\n\n${prefix}${quoted}\n` : `${prefix}${quoted}\n`;
       input.focus();
-      setToast("已引用所选对话内容，可继续输入回复");
+      setToast("已引用所选内容，可继续输入回复");
     });
     return;
   }
@@ -2768,6 +2911,9 @@ function closeSideDiff() {
   activeDiffJob = null;
   parsedDiffFiles = [];
   selectedDiffFile = "";
+  activeJobTurns = [];
+  activeJobHasDiff = false;
+  activeJobDiffLoaded = false;
   reviewComments = [];
   clearInlineCommentEditor();
   updateInsertCommentsBtn();
@@ -3179,22 +3325,214 @@ function renderDiffFileList() {
   renderNode(tree, 0);
 }
 
-async function openDiffModal(job) {
-  activeDiffJob = job;
-  parsedDiffFiles = [];
-  selectedDiffFile = "";
-  $("inspector").classList.remove("hidden");
-  switchTab("jobs");
-  $("jobListWrap").classList.add("hidden");
-  $("jobDiffView").classList.remove("hidden");
-  $("inspector").classList.add("diff-wide");
-  $("diffModalTitle").textContent = job.title || job.branch_name || job.agent;
+function summarizeToolSteps(steps) {
+  const counts = {};
+  for (const s of steps) {
+    const name = s.tool || "tool";
+    counts[name] = (counts[name] || 0) + 1;
+  }
+  const parts = Object.entries(counts).map(([k, v]) => (v > 1 ? `${k} ×${v}` : k));
+  return `内部工具调用（${steps.length}）：${parts.join(" · ")}`;
+}
+
+function renderJobTrace() {
+  const box = $("jobTraceView");
+  box.innerHTML = "";
+  const agentName = activeDiffJob ? activeDiffJob.agent : "worker";
+  $("btnJobSubTrace").textContent = activeJobTurns.length
+    ? `交互过程（${activeJobTurns.length} 轮）`
+    : "交互过程";
+
+  if (!activeJobTurns.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-mini";
+    empty.textContent = "暂无交互记录";
+    box.appendChild(empty);
+    return;
+  }
+
+  for (const turn of activeJobTurns) {
+    const card = document.createElement("div");
+    card.className = "trace-turn";
+
+    const head = document.createElement("div");
+    head.className = "trace-turn-head";
+    const left = document.createElement("span");
+    left.style.fontWeight = "600";
+    left.textContent = `第 ${turn.round || 1} 轮`;
+    const meta = JOB_STATUS_META[turn.status] || { label: turn.status || "", cls: "pill-muted" };
+    const right = document.createElement("span");
+    right.style.display = "inline-flex";
+    right.style.alignItems = "center";
+    right.style.gap = "6px";
+    if (turn.started_at) {
+      const tm = document.createElement("span");
+      tm.className = "tabular";
+      tm.textContent = formatLocalTime(turn.started_at);
+      right.appendChild(tm);
+    }
+    if (meta.label) {
+      const pill = document.createElement("span");
+      pill.className = meta.cls;
+      pill.textContent = meta.label;
+      right.appendChild(pill);
+    }
+    head.append(left, right);
+    card.appendChild(head);
+
+    if (turn.prompt) {
+      const hostMsg = document.createElement("div");
+      hostMsg.className = "trace-msg from-host";
+      const role = document.createElement("div");
+      role.className = "trace-role";
+      role.textContent = `氢仔 → ${agentName}`;
+      const body = document.createElement("div");
+      body.className = "md-body";
+      body.innerHTML = renderMarkdownHTML(turn.prompt);
+      hostMsg.append(role, body);
+      card.appendChild(hostMsg);
+    }
+
+    const steps = Array.isArray(turn.steps) ? turn.steps : [];
+    if (steps.length) {
+      const details = document.createElement("details");
+      details.className = "trace-tools";
+      if (turn.status === "running") details.open = true;
+      const sum = document.createElement("summary");
+      sum.textContent = summarizeToolSteps(steps);
+      details.appendChild(sum);
+      const list = document.createElement("div");
+      list.className = "trace-step-list";
+      for (const s of steps) {
+        const row = document.createElement("div");
+        row.className = "trace-step";
+        const sHead = document.createElement("div");
+        sHead.className = "trace-step-head";
+        const tag = document.createElement("span");
+        tag.className = "trace-tool-tag" + (s.is_error ? " err" : "");
+        tag.textContent = s.tool || "tool";
+        const sSum = document.createElement("span");
+        sSum.className = "trace-step-summary";
+        sSum.textContent = s.summary || "";
+        sHead.append(tag, sSum);
+        row.appendChild(sHead);
+        if (s.output) {
+          const out = document.createElement("pre");
+          out.className = "trace-step-out";
+          out.textContent = s.output;
+          row.appendChild(out);
+        }
+        list.appendChild(row);
+      }
+      details.appendChild(list);
+      card.appendChild(details);
+    }
+
+    if (turn.reply) {
+      const wMsg = document.createElement("div");
+      wMsg.className = "trace-msg from-worker";
+      const role = document.createElement("div");
+      role.className = "trace-role";
+      role.textContent = `${agentName} 回复`;
+      const body = document.createElement("div");
+      body.className = "md-body";
+      body.innerHTML = renderMarkdownHTML(turn.reply);
+      wMsg.append(role, body);
+      card.appendChild(wMsg);
+    } else if (turn.status === "running") {
+      const waitEl = document.createElement("div");
+      waitEl.className = "thinking-bubble";
+      waitEl.innerHTML = `<span>${agentName} 执行中…</span><span class="thinking-dots"><span></span><span></span><span></span></span>`;
+      card.appendChild(waitEl);
+    }
+
+    if (turn.error) {
+      const errMsg = document.createElement("div");
+      errMsg.className = "trace-msg is-error";
+      errMsg.textContent = `错误：${turn.error}`;
+      card.appendChild(errMsg);
+    }
+
+    if (turn.diff_summary) {
+      const diffDet = document.createElement("details");
+      diffDet.className = "trace-tools";
+      const diffSum = document.createElement("summary");
+      diffSum.textContent = "本轮改动摘要";
+      const pre = document.createElement("pre");
+      pre.className = "trace-step-out";
+      pre.textContent = turn.diff_summary;
+      diffDet.append(diffSum, pre);
+      card.appendChild(diffDet);
+    }
+
+    box.appendChild(card);
+  }
+}
+
+function handleWorkerTraceEvent(ev) {
+  if (!activeDiffJob || Number(activeDiffJob.id) !== Number(ev.job_id)) return;
+  const roundNum = Number(ev.round || 1);
+  let turn = activeJobTurns.find((t) => Number(t.round) === roundNum);
+  if (ev.event === "round_start") {
+    if (!turn) {
+      turn = {
+        round: roundNum,
+        prompt: ev.prompt || "",
+        steps: [],
+        reply: "",
+        error: "",
+        diff_summary: "",
+        status: "running",
+        started_at: ev.started_at || "",
+        finished_at: "",
+      };
+      activeJobTurns.push(turn);
+    } else {
+      turn.status = "running";
+      if (ev.prompt) turn.prompt = ev.prompt;
+    }
+  } else if (ev.event === "tool_use" || ev.event === "tool_result") {
+    if (!turn) {
+      turn = { round: roundNum, prompt: "", steps: [], reply: "", error: "", diff_summary: "", status: "running" };
+      activeJobTurns.push(turn);
+    }
+    if (!Array.isArray(turn.steps)) turn.steps = [];
+    const step = ev.step || {};
+    const idx = step.id ? turn.steps.findIndex((x) => x.id === step.id) : -1;
+    if (idx >= 0) turn.steps[idx] = step;
+    else turn.steps.push(step);
+  } else if (ev.event === "round_end") {
+    if (!turn) {
+      turn = { round: roundNum, prompt: "", steps: [], reply: "", error: "", diff_summary: "", status: ev.status || "succeeded" };
+      activeJobTurns.push(turn);
+    }
+    turn.status = ev.status || "succeeded";
+    if (typeof ev.reply === "string") turn.reply = ev.reply;
+    if (typeof ev.error === "string") turn.error = ev.error;
+    if (typeof ev.diff_summary === "string") turn.diff_summary = ev.diff_summary;
+    if (ev.finished_at) turn.finished_at = ev.finished_at;
+    activeJobDiffLoaded = false;
+    if (ev.status === "succeeded" && activeDiffJob.branch_name) {
+      activeJobHasDiff = true;
+      $("diffMergeActions").classList.remove("hidden");
+    }
+    if (jobDetailTab === "diff" && activeJobHasDiff) {
+      loadActiveJobDiff();
+    }
+  }
+  renderJobTrace();
+}
+
+async function loadActiveJobDiff() {
+  if (!activeDiffJob) return;
+  const job = activeDiffJob;
   $("diffModalMeta").textContent = "正在拉取完整 git diff...";
   $("diffFileList").innerHTML = "";
   $("diffViewer").innerHTML = "";
-  setReviewContext(job, "");
   try {
     const data = await api(`/jobs/${job.id}/diff?max_chars=30000`);
+    if (!activeDiffJob || activeDiffJob.id !== job.id) return;
+    activeJobDiffLoaded = true;
     const commits = data.commits ? `提交：${data.commits.split("\n").join(" | ")}` : "提交：无";
     $("diffModalMeta").textContent = `分支：${data.branch_name} · 第 ${data.rounds} 轮 · ${commits}${data.truncated ? "（内容较长已截断）" : ""}`;
     parsedDiffFiles = parseDiffByFile(data.diff);
@@ -3207,9 +3545,76 @@ async function openDiffModal(job) {
       renderColoredDiff(data.diff);
     }
   } catch (err) {
-    $("diffModalMeta").textContent = `加载 Diff 失败：${err.message}`;
+    if (!activeDiffJob || activeDiffJob.id !== job.id) return;
+    $("diffModalMeta").textContent = `代码分支暂不可用（可能已合并或清理）：${err.message}`;
   }
 }
+
+function setJobDetailTab(tab) {
+  jobDetailTab = tab === "trace" ? "trace" : "diff";
+  const isTrace = jobDetailTab === "trace";
+  $("btnJobSubTrace").classList.toggle("active", isTrace);
+  $("btnJobSubDiff").classList.toggle("active", !isTrace);
+  $("jobTraceView").classList.toggle("hidden", !isTrace);
+  $("diffWorkspace").classList.toggle("hidden", isTrace);
+  $("btnToggleDiffTree").classList.toggle("hidden", isTrace);
+  $("btnToggleFullFile").classList.toggle("hidden", isTrace);
+  $("btnToggleDiffMode").classList.toggle("hidden", isTrace);
+  if (isTrace) {
+    $("btnInsertComments").classList.add("hidden");
+    renderJobTrace();
+  } else {
+    updateInsertCommentsBtn();
+    if (!activeJobDiffLoaded) {
+      loadActiveJobDiff();
+    }
+  }
+}
+
+async function openJobDetail(job, initialTab = "") {
+  activeDiffJob = job;
+  parsedDiffFiles = [];
+  selectedDiffFile = "";
+  activeJobTurns = [];
+  activeJobHasDiff = Boolean(job.status === "succeeded" && job.branch_name);
+  activeJobDiffLoaded = false;
+  $("inspector").classList.remove("hidden");
+  switchTab("jobs");
+  $("jobListWrap").classList.add("hidden");
+  $("jobDiffView").classList.remove("hidden");
+  $("inspector").classList.add("diff-wide");
+  $("diffModalTitle").textContent = job.title || job.branch_name || job.agent;
+  $("diffModalMeta").textContent = `${job.agent} · 第 ${job.rounds || 1} 轮${job.branch_name ? ` · 分支：${job.branch_name}` : ""}`;
+  $("diffMergeActions").classList.toggle("hidden", !activeJobHasDiff);
+  setReviewContext(job, "");
+
+  try {
+    const conv = await api(`/jobs/${job.id}/conversation`);
+    if (!activeDiffJob || activeDiffJob.id !== job.id) return;
+    activeJobTurns = Array.isArray(conv.turns) ? conv.turns : [];
+    activeJobHasDiff = Boolean(conv.has_diff);
+    $("btnJobSubDiff").disabled = !activeJobHasDiff;
+    $("btnJobSubDiff").style.opacity = activeJobHasDiff ? "" : "0.45";
+  } catch (err) {
+    if (!activeDiffJob || activeDiffJob.id !== job.id) return;
+    $("diffModalMeta").textContent = `加载交互记录失败：${err.message}`;
+  }
+
+  const targetTab = initialTab
+    ? (initialTab === "diff" && !activeJobHasDiff ? "trace" : initialTab)
+    : (activeJobHasDiff ? "diff" : "trace");
+  setJobDetailTab(targetTab);
+}
+
+async function openDiffModal(job) {
+  return openJobDetail(job, "diff");
+}
+
+$("btnJobSubTrace").onclick = () => setJobDetailTab("trace");
+$("btnJobSubDiff").onclick = () => {
+  if (!activeJobHasDiff) return;
+  setJobDetailTab("diff");
+};
 
 $("btnCloseDiff").onclick = closeSideDiff;
 $("btnClearReviewCtx").onclick = () => setReviewContext(null, "");

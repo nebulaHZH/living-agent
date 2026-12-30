@@ -96,6 +96,7 @@ def _migrate_worker_job_columns(engine: Engine) -> None:
         ("session_id", "TEXT NOT NULL DEFAULT ''"),
         ("rounds", "INTEGER NOT NULL DEFAULT 1"),
         ("diff_summary", "TEXT NOT NULL DEFAULT ''"),
+        ("conversation", "TEXT NOT NULL DEFAULT '[]'"),
     )
     with engine.begin() as conn:
         existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(worker_jobs)").fetchall()}

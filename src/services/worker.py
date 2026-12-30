@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 import shutil
@@ -24,6 +25,7 @@ from src.storage.repositories import WorkerJobRepository
 
 CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
 EventCallback = Callable[[IncomingEvent], Awaitable[Any]]
+TraceCallback = Callable[[dict[str, Any]], None]
 AllowedDirsProvider = Callable[[], list[str | Path]]
 
 SELF_REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -49,6 +51,9 @@ def _build_cli_cmd(agent: str, prompt: str, *, session_id: str = "", resume: boo
             "acceptEdits",
             "--allowedTools",
             _CLAUDE_ALLOWED_TOOLS,
+            "--output-format",
+            "stream-json",
+            "--verbose",
         ]
         if session_id:
             cmd.extend(["--resume" if resume else "--session-id", session_id])
@@ -81,6 +86,137 @@ def _to_text(value: str | bytes | None) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
     return value or ""
+
+
+def _summarize_tool_input(raw_input: Any) -> str:
+    if isinstance(raw_input, dict):
+        for key in ("file_path", "path", "command", "pattern", "query", "url", "description"):
+            val = raw_input.get(key)
+            if isinstance(val, str) and val.strip():
+                return _truncate(val.strip().replace("\n", " "), 160)
+        for val in raw_input.values():
+            if isinstance(val, str) and val.strip():
+                return _truncate(val.strip().replace("\n", " "), 160)
+        if raw_input:
+            return _truncate(json.dumps(raw_input, ensure_ascii=False), 160)
+        return ""
+    if isinstance(raw_input, str):
+        return _truncate(raw_input.strip().replace("\n", " "), 160)
+    return ""
+
+
+def _extract_tool_result_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+            elif isinstance(item, str):
+                parts.append(item)
+        return "\n".join(parts)
+    if content is None:
+        return ""
+    return str(content)
+
+
+class _ClaudeStreamParser:
+    """增量解析 `claude -p --output-format stream-json --verbose` 输出的 JSONL 事件。"""
+
+    def __init__(self, *, max_step_output: int = 1500) -> None:
+        self.max_step_output = max_step_output
+        self.steps: list[dict[str, Any]] = []
+        self._by_id: dict[str, dict[str, Any]] = {}
+        self._text_parts: list[str] = []
+        self.result_text: str = ""
+        self.parsed_any_json: bool = False
+
+    def feed_line(self, raw_line: str) -> list[dict[str, Any]]:
+        line = raw_line.strip()
+        if not line or not line.startswith("{"):
+            return []
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            return []
+        if not isinstance(obj, dict):
+            return []
+        self.parsed_any_json = True
+        ev_type = obj.get("type")
+        emitted: list[dict[str, Any]] = []
+
+        if ev_type == "assistant":
+            blocks = (obj.get("message") or {}).get("content")
+            if isinstance(blocks, list):
+                for block in blocks:
+                    if not isinstance(block, dict):
+                        continue
+                    btype = block.get("type")
+                    if btype == "tool_use":
+                        tid = str(block.get("id") or f"t_{len(self.steps) + 1}")
+                        step = {
+                            "id": tid,
+                            "tool": str(block.get("name") or "tool"),
+                            "summary": _summarize_tool_input(block.get("input")),
+                            "output": "",
+                            "is_error": False,
+                        }
+                        self.steps.append(step)
+                        self._by_id[tid] = step
+                        emitted.append({"event": "tool_use", "step": dict(step)})
+                    elif btype == "text":
+                        txt = str(block.get("text") or "").strip()
+                        if txt:
+                            self._text_parts.append(txt)
+        elif ev_type == "user":
+            blocks = (obj.get("message") or {}).get("content")
+            if isinstance(blocks, list):
+                for block in blocks:
+                    if not isinstance(block, dict) or block.get("type") != "tool_result":
+                        continue
+                    tid = str(block.get("tool_use_id") or "")
+                    out_text = _truncate(_extract_tool_result_text(block.get("content")).strip(), self.max_step_output)
+                    is_err = bool(block.get("is_error"))
+                    target = self._by_id.get(tid)
+                    if target is not None:
+                        target["output"] = out_text
+                        target["is_error"] = is_err
+                        emitted.append({"event": "tool_result", "step": dict(target)})
+        elif ev_type == "result":
+            res = obj.get("result")
+            if isinstance(res, str) and res.strip():
+                self.result_text = res.strip()
+
+        return emitted
+
+    def final_reply(self, raw_stdout: str) -> str:
+        if self.result_text:
+            return self.result_text
+        if self._text_parts:
+            return "\n\n".join(self._text_parts)
+        return raw_stdout.strip()
+
+
+def _make_turn(
+    round_num: int,
+    prompt: str,
+    *,
+    status: str = "running",
+    started_at: str = "",
+) -> dict[str, Any]:
+    return {
+        "round": int(round_num),
+        "prompt": prompt,
+        "steps": [],
+        "reply": "",
+        "error": "",
+        "exit_code": None,
+        "diff_summary": "",
+        "status": status,
+        "started_at": started_at,
+        "finished_at": "",
+    }
 
 
 def _job_title(job: WorkerJob) -> str:
@@ -158,15 +294,18 @@ class WorkerManager:
         max_output_chars: int = 4000,
         runner: CommandRunner | None = None,
         git_runner: CommandRunner | None = None,
+        on_trace: TraceCallback | None = None,
     ) -> None:
         self.engine = engine
         self.on_event = on_event
+        self.on_trace = on_trace
         raw_dirs = allowed_dirs if allowed_dirs is not None else [DEFAULT_SANDBOX_DIR]
         self.allowed_dirs: list[Path] = [Path(d).expanduser().resolve() for d in raw_dirs]
         self._allowed_dirs_provider = allowed_dirs_provider
         self.auto_run_worktree = auto_run_worktree
         self.timeout_seconds = timeout_seconds
         self.max_output_chars = max_output_chars
+        self._custom_runner = runner is not None
         self._runner = runner or subprocess.run
         self._git_runner = git_runner or subprocess.run
         self._tasks: set[asyncio.Task[None]] = set()
@@ -180,6 +319,7 @@ class WorkerManager:
         *,
         allowed_dirs_provider: AllowedDirsProvider | None = None,
         auto_run_worktree: bool = True,
+        on_trace: TraceCallback | None = None,
     ) -> WorkerManager:
         raw = os.getenv("WORKER_ALLOWED_DIRS", "").strip()
         if raw:
@@ -192,7 +332,16 @@ class WorkerManager:
             allowed_dirs=dirs,
             allowed_dirs_provider=allowed_dirs_provider,
             auto_run_worktree=auto_run_worktree,
+            on_trace=on_trace,
         )
+
+    def _emit_trace(self, payload: dict[str, Any]) -> None:
+        if self.on_trace is None:
+            return
+        try:
+            self.on_trace({"type": "worker_trace", **payload})
+        except Exception:
+            pass
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         """绑定主事件循环，以便在同步工作线程中调起的派活工具也能立刻异步启动。"""
@@ -294,6 +443,7 @@ class WorkerManager:
                         cwd=str(resolved_cwd),
                         prompt=task_prompt,
                         status="pending_approval",
+                        conversation=[_make_turn(1, task_prompt, status="pending_approval")],
                     )
                 )
                 return _job_dict(job)
@@ -302,6 +452,7 @@ class WorkerManager:
         if repo_root is None:
             raise ValueError("cwd_not_git_repo")
 
+        now_iso = _utc_now().isoformat()
         with Session(self.engine) as session:
             repo = WorkerJobRepository(session)
             job = repo.add_job(
@@ -313,7 +464,8 @@ class WorkerManager:
                     status="running",
                     session_id=str(uuid.uuid4()) if agent_key in ("claude", "pi") else "",
                     rounds=1,
-                    started_at=_utc_now().isoformat(),
+                    started_at=now_iso,
+                    conversation=[_make_turn(1, task_prompt, status="running", started_at=now_iso)],
                 )
             )
             assert job.id is not None
@@ -322,6 +474,15 @@ class WorkerManager:
             saved = repo.save_job(job)
             snapshot = _job_dict(saved)
 
+        self._emit_trace(
+            {
+                "job_id": int(snapshot["id"]),
+                "round": 1,
+                "event": "round_start",
+                "prompt": task_prompt,
+                "started_at": now_iso,
+            }
+        )
         self._schedule_execution(int(snapshot["id"]))
         return snapshot
 
@@ -331,6 +492,7 @@ class WorkerManager:
         if not note:
             raise ValueError("empty_feedback")
 
+        now_iso = _utc_now().isoformat()
         with Session(self.engine) as session:
             repo = WorkerJobRepository(session)
             job = repo.get_job(int(job_id))
@@ -340,14 +502,67 @@ class WorkerManager:
                 raise ValueError(f"invalid_job_status: {job.status}")
             if not job.worktree_path or not job.branch_name or not Path(job.worktree_path).is_dir():
                 raise ValueError("worktree_not_available")
+            turns = list(job.conversation or [])
+            if not turns and job.prompt:
+                turns.append(
+                    {
+                        **_make_turn(1, job.prompt, status=job.status, started_at=job.started_at),
+                        "reply": job.output_summary,
+                        "error": job.error,
+                        "exit_code": job.exit_code,
+                        "diff_summary": job.diff_summary,
+                        "finished_at": job.finished_at,
+                    }
+                )
             job.rounds = int(job.rounds or 1) + 1
             job.status = "running"
             job.error = ""
+            turns.append(_make_turn(job.rounds, note, status="running", started_at=now_iso))
+            job.conversation = turns
             saved = repo.save_job(job)
             snapshot = _job_dict(saved)
 
+        self._emit_trace(
+            {
+                "job_id": int(job_id),
+                "round": int(snapshot["rounds"]),
+                "event": "round_start",
+                "prompt": note,
+                "started_at": now_iso,
+            }
+        )
         self._schedule_execution(int(job_id), prompt_override=note, is_followup=True)
         return snapshot
+
+    def get_job_conversation(self, job_id: int) -> dict[str, Any]:
+        """返回指定任务按轮次记录的氢仔 ↔ 子 Agent 交互轨迹（兼容历史旧任务兜底）。"""
+        with Session(self.engine) as session:
+            job = WorkerJobRepository(session).get_job(int(job_id))
+            if job is None:
+                raise KeyError("job_not_found")
+            turns = [dict(t) for t in (job.conversation or []) if isinstance(t, dict)]
+            if not turns and (job.prompt or job.output_summary or job.error):
+                turns = [
+                    {
+                        **_make_turn(1, job.prompt, status=job.status, started_at=job.started_at),
+                        "reply": job.output_summary,
+                        "error": job.error,
+                        "exit_code": job.exit_code,
+                        "diff_summary": job.diff_summary,
+                        "finished_at": job.finished_at,
+                    }
+                ]
+            has_diff = bool(job.branch_name and job.worktree_path and Path(job.worktree_path).is_dir())
+            return {
+                "job_id": int(job.id or job_id),
+                "title": _job_title(job),
+                "agent": job.agent,
+                "status": job.status,
+                "branch_name": job.branch_name,
+                "rounds": int(job.rounds or 1),
+                "has_diff": has_diff,
+                "turns": turns,
+            }
 
     def inspect_job_diff(self, job_id: int, path: str = "", max_chars: int = 12000) -> dict[str, Any]:
         """查看指定任务隔离 worktree 相对基线的完整提交记录与 git diff，供氢仔审核。"""
@@ -445,11 +660,28 @@ class WorkerManager:
                 raise KeyError("job_not_found")
             if job.status != "pending_approval":
                 raise ValueError(f"invalid_job_status: {job.status}")
+            now_iso = _utc_now(now).isoformat()
             job.status = "running"
-            job.started_at = _utc_now(now).isoformat()
+            job.started_at = now_iso
+            turns = [dict(t) for t in (job.conversation or []) if isinstance(t, dict)]
+            if turns:
+                turns[-1]["status"] = "running"
+                turns[-1]["started_at"] = now_iso
+            else:
+                turns = [_make_turn(1, job.prompt, status="running", started_at=now_iso)]
+            job.conversation = turns
             saved = repo.save_job(job)
             snapshot = _job_dict(saved)
 
+        self._emit_trace(
+            {
+                "job_id": job_id,
+                "round": int(snapshot["rounds"]),
+                "event": "round_start",
+                "prompt": snapshot["prompt"],
+                "started_at": now_iso,
+            }
+        )
         self._spawn_execution(job_id)
         return snapshot
 
@@ -659,39 +891,107 @@ class WorkerManager:
                 except Exception as exc:
                     error = str(exc)
 
+        parser = _ClaudeStreamParser()
         if not error:
-            def _invoke() -> subprocess.CompletedProcess[str]:
-                return self._runner(
-                    cmd,
-                    cwd=str(exec_cwd),
-                    text=True,
-                    capture_output=True,
-                    timeout=self.timeout_seconds,
-                    check=False,
-                )
+            if not self._custom_runner and agent == "claude":
+                raw_lines: list[str] = []
 
-            try:
-                res = await asyncio.to_thread(_invoke)
-                exit_code = int(res.returncode)
-                stdout = _to_text(res.stdout).strip()
-                stderr = _to_text(res.stderr).strip()
-                output_summary = _truncate(stdout, self.max_output_chars)
-                if exit_code == 0:
-                    status = "succeeded"
-                else:
+                async def _invoke_streaming() -> tuple[int, str, str]:
+                    proc = await asyncio.create_subprocess_exec(
+                        *cmd,
+                        cwd=str(exec_cwd),
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                        limit=4 * 1024 * 1024,
+                    )
+                    assert proc.stdout is not None and proc.stderr is not None
+
+                    async def _drain_stdout() -> None:
+                        while True:
+                            line_bytes = await proc.stdout.readline()
+                            if not line_bytes:
+                                break
+                            line_str = line_bytes.decode("utf-8", errors="replace")
+                            raw_lines.append(line_str)
+                            for tr in parser.feed_line(line_str):
+                                self._emit_trace({"job_id": job_id, "round": rounds, **tr})
+
+                    stderr_task = asyncio.create_task(proc.stderr.read())
+                    try:
+                        await asyncio.wait_for(_drain_stdout(), timeout=self.timeout_seconds)
+                        rc = await asyncio.wait_for(proc.wait(), timeout=10)
+                        err_bytes = await stderr_task
+                        return int(rc), "".join(raw_lines), err_bytes.decode("utf-8", errors="replace")
+                    except asyncio.TimeoutError:
+                        proc.kill()
+                        await proc.wait()
+                        stderr_task.cancel()
+                        raise subprocess.TimeoutExpired(
+                            cmd=cmd,
+                            timeout=self.timeout_seconds,
+                            output="".join(raw_lines),
+                        )
+
+                try:
+                    exit_code, stdout_raw, stderr_raw = await _invoke_streaming()
+                    reply_text = parser.final_reply(stdout_raw) if parser.parsed_any_json else stdout_raw.strip()
+                    output_summary = _truncate(reply_text, self.max_output_chars)
+                    if exit_code == 0:
+                        status = "succeeded"
+                    else:
+                        status = "failed"
+                        error = _truncate(stderr_raw.strip() or f"exit_code={exit_code}", self.max_output_chars)
+                except subprocess.TimeoutExpired as exc:
+                    exit_code = -1
                     status = "failed"
-                    error = _truncate(stderr or f"exit_code={exit_code}", self.max_output_chars)
-            except subprocess.TimeoutExpired as exc:
-                exit_code = -1
-                status = "failed"
-                output_summary = _truncate(_to_text(exc.stdout).strip(), self.max_output_chars)
-                error = f"timeout_after_{self.timeout_seconds}s"
-            except FileNotFoundError as exc:
-                status = "failed"
-                error = f"cli_not_found: {exc}"
-            except Exception as exc:
-                status = "failed"
-                error = str(exc)
+                    partial = _to_text(exc.output if hasattr(exc, "output") else exc.stdout).strip()
+                    reply_text = parser.final_reply(partial) if parser.parsed_any_json else partial
+                    output_summary = _truncate(reply_text, self.max_output_chars)
+                    error = f"timeout_after_{self.timeout_seconds}s"
+                except FileNotFoundError as exc:
+                    status = "failed"
+                    error = f"cli_not_found: {exc}"
+                except Exception as exc:
+                    status = "failed"
+                    error = str(exc)
+            else:
+                def _invoke() -> subprocess.CompletedProcess[str]:
+                    return self._runner(
+                        cmd,
+                        cwd=str(exec_cwd),
+                        text=True,
+                        capture_output=True,
+                        timeout=self.timeout_seconds,
+                        check=False,
+                    )
+
+                try:
+                    res = await asyncio.to_thread(_invoke)
+                    exit_code = int(res.returncode)
+                    stdout = _to_text(res.stdout).strip()
+                    stderr = _to_text(res.stderr).strip()
+                    if agent == "claude" and stdout:
+                        for raw_line in stdout.splitlines():
+                            for tr in parser.feed_line(raw_line):
+                                self._emit_trace({"job_id": job_id, "round": rounds, **tr})
+                    reply_text = parser.final_reply(stdout) if parser.parsed_any_json else stdout
+                    output_summary = _truncate(reply_text, self.max_output_chars)
+                    if exit_code == 0:
+                        status = "succeeded"
+                    else:
+                        status = "failed"
+                        error = _truncate(stderr or f"exit_code={exit_code}", self.max_output_chars)
+                except subprocess.TimeoutExpired as exc:
+                    exit_code = -1
+                    status = "failed"
+                    output_summary = _truncate(_to_text(exc.stdout).strip(), self.max_output_chars)
+                    error = f"timeout_after_{self.timeout_seconds}s"
+                except FileNotFoundError as exc:
+                    status = "failed"
+                    error = f"cli_not_found: {exc}"
+                except Exception as exc:
+                    status = "failed"
+                    error = str(exc)
 
         if worktree_ready and repo_root is not None:
             wt_root = Path(worktree_path)
@@ -719,6 +1019,7 @@ class WorkerManager:
                 # 仅首轮失败时清理空 worktree；多轮续聊失败保留现场以便复查或重试
                 await asyncio.to_thread(self._cleanup_worktree, repo_root, worktree_path, branch_name)
 
+        finished_iso = _utc_now().isoformat()
         with Session(self.engine) as session:
             repo = WorkerJobRepository(session)
             current = repo.get_job(job_id)
@@ -731,9 +1032,39 @@ class WorkerManager:
             if diff_summary or not is_followup:
                 current.diff_summary = diff_summary
             current.error = error
-            current.finished_at = _utc_now().isoformat()
+            current.finished_at = finished_iso
+            turns = [dict(t) for t in (current.conversation or []) if isinstance(t, dict)]
+            matched_turn: dict[str, Any] | None = None
+            for t in reversed(turns):
+                if int(t.get("round") or 0) == rounds:
+                    matched_turn = t
+                    break
+            if matched_turn is None:
+                matched_turn = _make_turn(rounds, prompt, status=status, started_at=current.started_at)
+                turns.append(matched_turn)
+            matched_turn["steps"] = [dict(s) for s in parser.steps]
+            matched_turn["reply"] = output_summary
+            matched_turn["error"] = error
+            matched_turn["exit_code"] = exit_code
+            matched_turn["diff_summary"] = diff_summary
+            matched_turn["status"] = status
+            matched_turn["finished_at"] = finished_iso
+            current.conversation = turns
             saved_job = repo.save_job(current)
             job_title = _job_title(saved_job)
+
+        self._emit_trace(
+            {
+                "job_id": job_id,
+                "round": rounds,
+                "event": "round_end",
+                "status": status,
+                "reply": output_summary,
+                "error": error,
+                "diff_summary": diff_summary,
+                "finished_at": finished_iso,
+            }
+        )
 
         round_note = f"（第 {rounds} 轮）" if rounds > 1 else ""
         if status == "succeeded":

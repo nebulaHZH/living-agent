@@ -318,6 +318,77 @@ class TestWorkerManager(unittest.TestCase):
         self.assertEqual(rs.status_code, 200)
         self.assertTrue(rs.json()["restarting"])
 
+    def test_conversation_stream_json_and_api(self) -> None:
+        import json
+
+        traces: list[dict[str, Any]] = []
+        stream_lines = "\n".join(
+            [
+                json.dumps({"type": "system", "subtype": "init", "session_id": "s1"}),
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "message": {
+                            "content": [
+                                {"type": "tool_use", "id": "tu_1", "name": "Read", "input": {"file_path": "app.py"}},
+                                {"type": "tool_use", "id": "tu_2", "name": "Bash", "input": {"command": "pytest -q"}},
+                            ]
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "user",
+                        "message": {
+                            "content": [
+                                {"type": "tool_result", "tool_use_id": "tu_1", "content": "print(1)", "is_error": False},
+                                {"type": "tool_result", "tool_use_id": "tu_2", "content": "1 passed", "is_error": False},
+                            ]
+                        },
+                    }
+                ),
+                json.dumps({"type": "result", "result": "检查完毕，单测通过。"}),
+            ]
+        )
+
+        def stream_runner(cmd: list[str], **_kwargs):
+            return _cp(cmd, rc=0, stdout=stream_lines)
+
+        wm = WorkerManager(
+            self.engine,
+            self._on_event,
+            allowed_dirs=[self.allowed],
+            runner=stream_runner,
+            on_trace=traces.append,
+        )
+        job = wm.request_job("claude", str(self.allowed), "检查 app.py 并跑单测")
+
+        async def _run() -> None:
+            await wm.approve_job(job["id"])
+            await wm.wait_all()
+
+        asyncio.run(_run())
+
+        events = [t["event"] for t in traces]
+        self.assertIn("round_start", events)
+        self.assertIn("tool_use", events)
+        self.assertIn("tool_result", events)
+        self.assertIn("round_end", events)
+
+        app = create_app(engine=self.engine, llm=None, worker_manager=wm)
+        client = TestClient(app)
+        resp = client.get(f"/jobs/{job['id']}/conversation")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(len(data["turns"]), 1)
+        turn = data["turns"][0]
+        self.assertEqual(turn["prompt"], "检查 app.py 并跑单测")
+        self.assertEqual(turn["reply"], "检查完毕，单测通过。")
+        self.assertEqual([s["tool"] for s in turn["steps"]], ["Read", "Bash"])
+        self.assertEqual(turn["steps"][0]["summary"], "app.py")
+        self.assertEqual(turn["steps"][1]["output"], "1 passed")
+        self.assertEqual(client.get("/jobs/999/conversation").status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

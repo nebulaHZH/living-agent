@@ -21,6 +21,7 @@ from src.services.living import LivingAgentService, _default_mind_stream_store, 
 from src.storage.repositories import AmygdalaRepository, MessageRepository, OutboxRepository
 
 logger = logging.getLogger(__name__)
+_NON_USER_CHANNELS = frozenset({"sandbox", "agent", "system"})
 
 
 def should_wake_for_event(event: IncomingEvent) -> tuple[bool, str]:
@@ -86,7 +87,7 @@ class MindLoop:
         self.dirty = False
         self.last_active_at: datetime | None = None
         self.next_idle_delay_minutes: float | None = None
-        self.last_active_target: tuple[str, str] = ("web", "default")
+        self.last_active_target: tuple[str, str] = self._load_last_active_target()
         self.last_sleep_date: str = ""
         self.next_check_at: datetime | None = None
         self.wander_impulse: float = 0.0
@@ -106,6 +107,25 @@ class MindLoop:
         self._bubble_tasks: set[asyncio.Task[None]] = set()
         self._stop = False
         self._activity: dict[str, Any] = {"state": "idle", "detail": "", "channel": "", "session_id": ""}
+
+    def set_active_target(self, channel: str | None, session_id: str | None) -> None:
+        """记录最近活跃的用户会话，禁止内部/子 Agent 渠道覆盖。"""
+        ch = (channel or "").strip()
+        sid = (session_id or "").strip()
+        if ch and sid and ch not in _NON_USER_CHANNELS:
+            self.last_active_target = (ch, sid)
+
+    def _load_last_active_target(self) -> tuple[str, str]:
+        try:
+            with Session(self.engine) as session:
+                for row in MessageRepository(session).list_sessions():
+                    ch = str(row.get("channel") or "").strip()
+                    sid = str(row.get("session_id") or "").strip()
+                    if ch and sid and ch not in _NON_USER_CHANNELS:
+                        return (ch, sid)
+        except Exception:
+            pass
+        return ("web", "default")
 
     def _ensure_loop_primitives(self) -> tuple[asyncio.PriorityQueue[tuple[int, int, IncomingEvent]], asyncio.Lock]:
         if self._queue is None:
@@ -149,6 +169,10 @@ class MindLoop:
             "session_id": session_id,
         }
         self._broadcast_payload({"type": "mind_status", **self._activity}, is_status=True)
+
+    def broadcast_status(self, payload: dict[str, Any]) -> None:
+        """向订阅了状态流的 WebSocket 客户端广播实时事件（如子 Agent 工具轨迹）。"""
+        self._broadcast_payload(payload, is_status=True)
 
     def _broadcast_outbox(self, item: dict[str, Any] | None) -> None:
         if not item:
@@ -243,6 +267,8 @@ class MindLoop:
         self.dirty = True
         self.last_active_at = _utc_now(event.created_at)
         self.next_idle_delay_minutes = self._sample_idle_delay()
+        if event.source == "external" and event.kind in {"message", "event"}:
+            self.set_active_target(event.channel, event.session_id)
 
         if event.kind == "message" and self.debounce_seconds > 0:
             loop = asyncio.get_running_loop()
@@ -264,7 +290,9 @@ class MindLoop:
         return {"accepted": True, "queued": True, "debounced": False, "reason": ""}
 
     def heartbeat_tick(self, now: datetime | None = None) -> list[str]:
-        """零 LLM 成本心跳：仅在满足空闲脏数据 / 前瞻到期 / 每日睡眠点时入队。"""
+        """零 LLM 成本心跳：仅在空闲且满足脏数据 / 前瞻到期 / 每日睡眠点时入队。"""
+        if (self._lock is not None and self._lock.locked()) or bool(self._debounce_buf):
+            return []
         current_time = _utc_now(now)
         local_time = now if (now is not None and now.tzinfo is not None) else datetime.now().astimezone()
         scheduled: list[str] = []
@@ -405,7 +433,29 @@ class MindLoop:
     def process_one(self, event: IncomingEvent, now: datetime | None = None) -> dict[str, Any]:
         """串行处理单条已通过初筛的事件（同步方法，供 worker 与测试共用）。"""
         current_time = _utc_now(now or event.created_at)
-        urgent = bool(event.metadata.get("urgent", False))
+        if event.source == "external" and event.kind in {"message", "event"}:
+            self.set_active_target(event.channel, event.session_id)
+
+        # 子 Agent（worker）回报事件挂靠到当前用户活跃会话，避免回复跑偏到 agent:claude:N 侧边栏
+        is_worker_callback = event.channel == "agent"
+        if is_worker_callback:
+            target_ch, target_sid = self.last_active_target
+            think_event = IncomingEvent(
+                channel=target_ch,
+                session_id=target_sid,
+                content=event.content,
+                sender=event.sender,
+                kind=event.kind,
+                source=event.source,
+                priority=event.priority,
+                tags=list(event.tags),
+                metadata=dict(event.metadata),
+                created_at=event.created_at,
+            )
+        else:
+            think_event = event
+
+        urgent = bool(event.metadata.get("urgent", False)) or is_worker_callback
         with Session(self.engine) as session:
             service = LivingAgentService(
                 session,
@@ -435,8 +485,8 @@ class MindLoop:
             self._set_activity(
                 "thinking",
                 detail=activity_label,
-                channel=event.channel,
-                session_id=event.session_id,
+                channel=think_event.channel,
+                session_id=think_event.session_id,
             )
             try:
                 if event.kind == "sleep_consolidate":
@@ -446,7 +496,7 @@ class MindLoop:
                         now=current_time,
                     )
                     think_res = service.think(
-                        trigger_event=event,
+                        trigger_event=think_event,
                         now=think_now,
                         urgent=urgent,
                         history_limit=self.history_limit,
@@ -459,7 +509,7 @@ class MindLoop:
                     return {**think_res, "archived": archived_res, "consolidated": cons_res}
 
                 result = service.think(
-                    trigger_event=event,
+                    trigger_event=think_event,
                     now=think_now,
                     urgent=urgent,
                     min_cooldown_hours=self.proactive_cooldown_hours,
@@ -481,8 +531,7 @@ class MindLoop:
                 self.last_active_at = current_time
                 self.next_idle_delay_minutes = self._sample_idle_delay()
                 self.wander_impulse = 0.0
-                if event.channel != "sandbox":
-                    self.last_active_target = (event.channel, event.session_id)
+                self.set_active_target(event.channel, event.session_id)
                 if event.kind == "message":
                     total = service.messages.count_messages(event.scoped_session_id)
                     if total >= self.history_limit + self.archive_min_overflow:

@@ -128,11 +128,18 @@ def create_app(
             return await mind_holder[0].submit(ev)
         return None
 
+    def _on_worker_trace(payload: dict[str, Any]) -> None:
+        if mind_holder:
+            mind_holder[0].broadcast_status(payload)
+
     workers = worker_manager or WorkerManager.from_env(
         target_engine,
         _on_worker_event,
         allowed_dirs_provider=config_store.load_allowed_dirs,
+        on_trace=_on_worker_trace,
     )
+    if worker_manager is not None and worker_manager.on_trace is None:
+        worker_manager.on_trace = _on_worker_trace
     project_reader = ProjectReader(config_store.load_allowed_dirs)
     web_tools = WebTools()
 
@@ -156,21 +163,16 @@ def create_app(
         mind_stream_store=mind_stream_store,
     )
     mind_holder.append(mind)
-    last_user_target: list[str] = ["web", "default"]
 
     def _remember_target(channel: str | None, session_id: str | None) -> None:
-        ch = (channel or "").strip()
-        sid = (session_id or "").strip()
-        if ch and sid and ch != "sandbox":
-            last_user_target[0] = ch
-            last_user_target[1] = sid
+        mind.set_active_target(channel, session_id)
 
     watcher: SandboxWatcher | None = None
     if active_sandbox is not None:
         watcher = SandboxWatcher(
             active_sandbox.root_dir,
             mind.submit,
-            target_resolver=lambda: (last_user_target[0], last_user_target[1]),
+            target_resolver=lambda: mind.last_active_target,
         )
         active_sandbox.on_agent_write = watcher.mark_self_written
 
@@ -354,11 +356,12 @@ def create_app(
 
     @app.post("/think")
     async def think() -> dict[str, Any]:
+        target_ch, target_sid = mind.last_active_target
         try:
             return await mind.run_serial(
                 IncomingEvent(
-                    channel="web",
-                    session_id="default",
+                    channel=target_ch,
+                    session_id=target_sid,
                     content="手动触发内省。",
                     kind="internal_think",
                     source="system",
@@ -408,6 +411,13 @@ def create_app(
     @app.get("/jobs")
     def list_jobs(limit: int = Query(default=20, ge=1, le=100), status: str | None = None) -> list[dict[str, Any]]:
         return workers.list_jobs(limit=limit, status=status)
+
+    @app.get("/jobs/{job_id}/conversation")
+    def get_job_conversation(job_id: int) -> dict[str, Any]:
+        try:
+            return workers.get_job_conversation(job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/jobs/{job_id}/diff")
     def get_job_diff(

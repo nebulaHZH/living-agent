@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Any
+
+from sqlalchemy import JSON, Column
+from sqlalchemy.ext.mutable import MutableList
 from sqlmodel import Field, SQLModel
 
 from src.domain.amygdala import _utc_now_iso
@@ -31,6 +35,11 @@ class WorkerJob(SQLModel, table=True):
     exit_code: int | None = Field(default=None, description="子进程退出码")
     output_summary: str = Field(default="", description="截断后的执行输出摘要")
     error: str = Field(default="", description="错误或拒绝原因")
+    conversation: list[dict[str, Any]] = Field(
+        default_factory=list,
+        sa_column=Column(MutableList.as_mutable(JSON), nullable=False),
+        description="按轮次记录的氢仔与子 Agent 交互及折叠工具步骤",
+    )
     created_at: str = Field(default_factory=_utc_now_iso, description="创建时间（ISO）")
     started_at: str = Field(default="", description="开始执行时间（ISO）")
     finished_at: str = Field(default="", description="结束时间（ISO）")
