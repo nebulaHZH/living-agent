@@ -77,6 +77,10 @@ SANDBOX_IMAGE=living-agent-sandbox:data uv run uvicorn src.interfaces.api:app --
 - `SANDBOX_PROXY`（可选，如 `http://host.docker.internal:12450`，向沙箱容器注入 `HTTP_PROXY`/`HTTPS_PROXY`）
 - `WORKER_ALLOWED_DIRS`（逗号分隔白名单目录，页面未配置时生效）
 
+## 可选：企业微信智能机器人长连接桥
+
+在「模型设置」面板的「企业微信智能机器人」一栏填写 botId / Secret 保存即可（保存后桥自动重启生效），也可用环境变量 `WECOM_BOT_ID`、`WECOM_BOT_SECRET` 兜底；未配置则跳过启动。详见 [docs/wecom-bridge.md](docs/wecom-bridge.md)。
+
 ## 核心接口
 
 - 对话台与历史：`GET /`、`GET /sessions`、`GET /messages`

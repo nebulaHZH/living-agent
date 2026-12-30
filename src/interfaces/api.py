@@ -23,6 +23,7 @@ from src.agent.sandbox import DockerSandbox
 from src.agent.web_tools import WebTools
 from src.domain.event import EventPriority, IncomingEvent
 from src.interfaces.autostart import get_autostart_status, set_autostart
+from src.interfaces.wecom_bridge import start_wecom_bridge, stop_wecom_bridge
 from src.services.living import LivingAgentService, _outbox_dict
 from src.services.mind import MindLoop, should_wake_for_event
 from src.services.watcher import SandboxWatcher
@@ -62,9 +63,12 @@ class SettingsRequest(BaseModel):
     embedding_api_key: str | None = None
     embedding_base_url: str | None = None
     embedding_model: str | None = None
+    wecom_bot_id: str | None = None
+    wecom_bot_secret: str | None = None
     allowed_project_dirs: list[str] | None = None
     clear_api_key: bool = False
     clear_embedding_api_key: bool = False
+    clear_wecom_bot_secret: bool = False
 
 
 class InboxRequest(BaseModel):
@@ -176,18 +180,42 @@ def create_app(
         )
         active_sandbox.on_agent_write = watcher.mark_self_written
 
+    wecom_task: list[asyncio.Task[None] | None] = [None]
+    wecom_managed = False  # 仅 lifespan 以 enable_background 启动后，保存设置才会热重启桥
+    wecom_lock = asyncio.Lock()
+
+    def _wecom_env() -> dict[str, str]:
+        # 配置文件优先、环境变量兜底已在 config_store.load() 内处理；其余变量仍读进程环境
+        cfg = config_store.load()
+        return {**os.environ, "WECOM_BOT_ID": cfg["wecom_bot_id"], "WECOM_BOT_SECRET": cfg["wecom_bot_secret"]}
+
+    async def _restart_wecom() -> None:
+        async with wecom_lock:
+            await stop_wecom_bridge(wecom_task[0])
+            wecom_task[0] = start_wecom_bridge(_wecom_env())
+
+    def _settings_view() -> dict[str, Any]:
+        task = wecom_task[0]
+        return {**config_store.public_view(), "wecom_running": task is not None and not task.done()}
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        nonlocal wecom_managed
         workers.bind_loop(asyncio.get_running_loop())
         if enable_background:
             await mind.start()
             if watcher is not None:
                 await watcher.start()
+            wecom_task[0] = start_wecom_bridge(_wecom_env())
+            wecom_managed = True
         try:
             yield
         finally:
             await workers.stop()
             if enable_background:
+                wecom_managed = False
+                await stop_wecom_bridge(wecom_task[0])  # 先停桥，避免它继续向关闭中的 /inbox 投递
+                wecom_task[0] = None
                 if watcher is not None:
                     await watcher.stop()
                 await mind.stop()
@@ -280,12 +308,13 @@ def create_app(
 
     @app.get("/settings")
     def get_settings() -> dict[str, Any]:
-        return config_store.public_view()
+        return _settings_view()
 
     @app.post("/settings")
-    def save_settings(body: SettingsRequest) -> dict[str, Any]:
+    async def save_settings(body: SettingsRequest) -> dict[str, Any]:
         nonlocal cached_llm
-        view = config_store.save(
+        before = config_store.load()
+        config_store.save(
             api_key=body.api_key,
             base_url=body.base_url,
             model=body.model,
@@ -293,14 +322,21 @@ def create_app(
             embedding_api_key=body.embedding_api_key,
             embedding_base_url=body.embedding_base_url,
             embedding_model=body.embedding_model,
+            wecom_bot_id=body.wecom_bot_id,
+            wecom_bot_secret=body.wecom_bot_secret,
             allowed_project_dirs=body.allowed_project_dirs,
             clear_api_key=body.clear_api_key,
             clear_embedding_api_key=body.clear_embedding_api_key,
+            clear_wecom_bot_secret=body.clear_wecom_bot_secret,
         )
         # 仅在非外部注入 llm 时重置缓存，使新配置立即生效
         if llm is None:
             cached_llm = None
-        return view
+        after = config_store.load()
+        creds_changed = any(before[k] != after[k] for k in ("wecom_bot_id", "wecom_bot_secret"))
+        if wecom_managed and creds_changed:
+            await _restart_wecom()
+        return _settings_view()
 
     @app.post("/consolidate")
     def consolidate(body: ConsolidateRequest | None = None) -> dict[str, Any]:

@@ -79,12 +79,15 @@ class LLMConfigStore:
                 or os.getenv("OPENAI_EMBEDDING_MODEL", "").strip()
                 or "text-embedding-3-small"
             ),
+            "wecom_bot_id": saved.get("wecom_bot_id") or os.getenv("WECOM_BOT_ID", "").strip(),
+            "wecom_bot_secret": saved.get("wecom_bot_secret") or os.getenv("WECOM_BOT_SECRET", "").strip(),
         }
 
     def public_view(self) -> dict[str, Any]:
         cfg = self.load()
         key = cfg["api_key"]
         emb_key = cfg["embedding_api_key"]
+        wecom_secret = cfg["wecom_bot_secret"]
         return {
             "has_api_key": bool(key),
             "api_key_masked": _mask_key(key),
@@ -95,6 +98,9 @@ class LLMConfigStore:
             "embedding_api_key_masked": _mask_key(emb_key),
             "embedding_base_url": cfg["embedding_base_url"],
             "embedding_model": cfg["embedding_model"],
+            "wecom_bot_id": cfg["wecom_bot_id"],
+            "has_wecom_bot_secret": bool(wecom_secret),
+            "wecom_bot_secret_masked": _mask_key(wecom_secret),
             "allowed_project_dirs": self.load_allowed_dirs(),
         }
 
@@ -108,9 +114,12 @@ class LLMConfigStore:
         embedding_api_key: str | None = None,
         embedding_base_url: str | None = None,
         embedding_model: str | None = None,
+        wecom_bot_id: str | None = None,
+        wecom_bot_secret: str | None = None,
         allowed_project_dirs: list[str] | None = None,
         clear_api_key: bool = False,
         clear_embedding_api_key: bool = False,
+        clear_wecom_bot_secret: bool = False,
     ) -> dict[str, Any]:
         current: dict[str, Any] = self._read_raw()
         if clear_api_key:
@@ -131,6 +140,12 @@ class LLMConfigStore:
             current["embedding_base_url"] = embedding_base_url.strip()
         if embedding_model is not None:
             current["embedding_model"] = embedding_model.strip()
+        if wecom_bot_id is not None:
+            current["wecom_bot_id"] = wecom_bot_id.strip()
+        if clear_wecom_bot_secret:
+            current.pop("wecom_bot_secret", None)
+        elif wecom_bot_secret is not None and wecom_bot_secret.strip():
+            current["wecom_bot_secret"] = wecom_bot_secret.strip()
         if allowed_project_dirs is not None:
             deduped: list[str] = []
             for item in allowed_project_dirs:

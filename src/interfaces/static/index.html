@@ -1606,6 +1606,22 @@
       <button class="sec-btn" id="btnClearKey" type="button">清除 Key</button>
       <button class="pri-btn" id="btnSaveSettings" type="button">保存并生效</button>
     </div>
+    <div style="border-top:1px solid var(--border);margin-top:4px;padding-top:12px;display:flex;flex-direction:column;gap:10px;">
+      <span style="font-size:13px;font-weight:600;">企业微信智能机器人（长连接）</span>
+      <div class="modal-hint" id="wecomStatus">未配置。留空 Secret 表示保留已有密钥；也可用环境变量 WECOM_BOT_ID / WECOM_BOT_SECRET 兜底。</div>
+      <div class="modal-field">
+        <label for="cfgWecomBotId">botId</label>
+        <input class="field" id="cfgWecomBotId" type="text" placeholder="企微智能机器人 botId" autocomplete="off" />
+      </div>
+      <div class="modal-field">
+        <label for="cfgWecomSecret">Secret</label>
+        <input class="field" id="cfgWecomSecret" type="password" placeholder="企微智能机器人 Secret" autocomplete="off" />
+      </div>
+      <div class="btn-grid">
+        <button class="sec-btn" id="btnClearWecom" type="button">清除 Secret</button>
+        <button class="pri-btn" id="btnSaveWecom" type="button">保存企业微信</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -1667,6 +1683,16 @@ async function loadSettings() {
     ? `已保存：${cfg.embedding_api_key_masked}（留空保持不变）`
     : "留空复用对话 API Key";
   $("cfgAllowedDirs").value = Array.isArray(cfg.allowed_project_dirs) ? cfg.allowed_project_dirs.join("\n") : "";
+  $("cfgWecomBotId").value = cfg.wecom_bot_id || "";
+  $("cfgWecomSecret").value = "";
+  $("cfgWecomSecret").placeholder = cfg.has_wecom_bot_secret
+    ? `已保存：${cfg.wecom_bot_secret_masked}（留空保持不变）`
+    : "企微智能机器人 Secret";
+  $("wecomStatus").textContent = cfg.wecom_running
+    ? "企微桥运行中，修改后保存会自动重启桥。"
+    : (cfg.wecom_bot_id && cfg.has_wecom_bot_secret
+      ? "已配置但桥未运行（可能重连次数耗尽，或服务未以后台模式启动），请查看服务日志。"
+      : "未配置：botId 与 Secret 都填写后保存即启动。");
   $("settingsKeyStatus").textContent = cfg.has_api_key
     ? `当前已保存密钥（${cfg.api_key_masked}），保存后立即生效无需重启。`
     : "尚未配置 API Key，保存后立即生效无需重启。";
@@ -3759,6 +3785,26 @@ $("btnSaveSettings").onclick = async () => {
     setToast(`保存失败：${err.message}`);
   }
 };
+async function postWecom(payload, okText) {
+  try {
+    await api("/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    await loadSettings();
+    setToast(okText);
+  } catch (err) {
+    setToast(`企业微信配置保存失败：${err.message}`);
+  }
+}
+$("btnSaveWecom").onclick = () => {
+  const payload = { wecom_bot_id: $("cfgWecomBotId").value.trim() };
+  const secret = $("cfgWecomSecret").value.trim();
+  if (secret) payload.wecom_bot_secret = secret;
+  return postWecom(payload, "企业微信配置已保存，桥已按新凭据重启");
+};
+$("btnClearWecom").onclick = () => postWecom({ clear_wecom_bot_secret: true }, "已清除保存的企业微信 Secret");
 $("btnClearKey").onclick = async () => {
   try {
     await api("/settings", {
