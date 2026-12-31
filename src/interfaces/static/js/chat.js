@@ -127,13 +127,49 @@ function splitImageLines(content) {
   return { text: rest.join("\n").trim(), names };
 }
 
+// 图片放大遮罩：懒创建一次后复用；点遮罩（含图本身）或按 Esc 关闭
+let lightboxEl = null;
+let lightboxImg = null;
+
+function onLightboxKey(e) {
+  if (e.key === "Escape") closeLightbox();
+}
+
+function closeLightbox() {
+  if (!lightboxEl) return;
+  lightboxEl.hidden = true;
+  lightboxImg.removeAttribute("src");
+  document.body.classList.remove("lightbox-open");
+  document.removeEventListener("keydown", onLightboxKey);
+}
+
+function openLightbox(src, alt) {
+  if (!lightboxEl) {
+    lightboxEl = document.createElement("div");
+    lightboxEl.className = "lightbox";
+    lightboxEl.setAttribute("role", "dialog");
+    lightboxEl.setAttribute("aria-modal", "true");
+    lightboxEl.setAttribute("aria-label", "图片预览");
+    lightboxImg = document.createElement("img");
+    lightboxImg.className = "lightbox-img";
+    lightboxEl.appendChild(lightboxImg);
+    lightboxEl.addEventListener("click", closeLightbox);
+    document.body.appendChild(lightboxEl);
+  }
+  lightboxImg.src = src;
+  lightboxImg.alt = alt;
+  lightboxEl.hidden = false;
+  document.body.classList.add("lightbox-open");
+  document.addEventListener("keydown", onLightboxKey);
+}
+
 function buildImage(name) {
   const img = document.createElement("img");
   img.className = "msg-image";
   img.src = "/attachments/" + encodeURIComponent(name);
   img.alt = name;
   img.loading = "lazy";
-  img.addEventListener("click", () => window.open(img.src, "_blank", "noopener"));
+  img.addEventListener("click", () => openLightbox(img.src, name));
   return img;
 }
 

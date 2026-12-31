@@ -345,6 +345,28 @@
   }
 
   .msg-image { border-radius: 8px; max-width: 240px; max-height: 240px; object-fit: cover; cursor: zoom-in; display: block; margin-top: 6px; }
+
+  /* 图片放大遮罩：全屏半透明黑底，图居中，点击任意处关闭 */
+  .lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.8);
+    cursor: zoom-out;
+  }
+  .lightbox[hidden] { display: none; }
+  .lightbox-img {
+    max-width: 92vw;
+    max-height: 92vh;
+    object-fit: contain;
+    border-radius: 8px;
+  }
+  /* 打开遮罩时锁定页面滚动 */
+  body.lightbox-open { overflow: hidden; }
+
   .msg-agent {
     display: flex;
     align-items: flex-start;
