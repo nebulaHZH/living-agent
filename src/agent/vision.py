@@ -48,7 +48,7 @@ def save_attachment(data: bytes, req_id: str, directory: Path) -> Path:
         raise ValueError(f"图片超过 {MAX_IMAGE_BYTES // (1024 * 1024)}MB 上限（{len(data)} 字节）")
     ext = sniff_image_ext(data)
     if ext is None:
-        raise ValueError("不支持的图片格式")
+        raise ValueError("不支持的图片格式，支持 jpg/png/gif/webp")
     safe_req = re.sub(r"[^A-Za-z0-9_-]", "_", req_id)[:80] or "img"
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{safe_req}_{hashlib.sha256(data).hexdigest()[:8]}.{ext}"

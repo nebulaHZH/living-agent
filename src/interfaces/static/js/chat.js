@@ -340,9 +340,93 @@ function setMode(mode) {
     : "输入模拟外部事件（例如：收到重要合同邮件...）";
 }
 
+// ── 图片附件：选择 / 粘贴 / 拖拽 → POST /attachments → 发送时随 /inbox 的 attachments 字段带出 ──
+// 发送通道选 /inbox（HTTP）而不是 /ws：/ws 在本项目里只做服务端推送，客户端消息一直走 /inbox，
+// 而 InboxRequest 已有 attachments 字段，沿用它改动最小也最稳。
+let pendingImages = []; // { id, name, previewUrl, status: "uploading" | "ready" | "error", path, error }
+let nextImageId = 1;
+
+function renderImagePreviews() {
+  const box = $("imagePreviews");
+  box.innerHTML = "";
+  box.classList.toggle("hidden", pendingImages.length === 0);
+  for (const img of pendingImages) {
+    const thumb = document.createElement("div");
+    thumb.className = `img-thumb ${img.status}`;
+    thumb.title = img.status === "error" ? img.error : img.name;
+    const pic = document.createElement("img");
+    pic.src = img.previewUrl;
+    pic.alt = img.name;
+    const x = document.createElement("button");
+    x.type = "button";
+    x.className = "img-thumb-x";
+    x.title = "移除";
+    x.textContent = "×";
+    x.onclick = () => removePendingImage(img.id);
+    thumb.append(pic, x);
+    if (img.status === "error") {
+      const err = document.createElement("div");
+      err.className = "img-thumb-err";
+      err.textContent = "失败";
+      thumb.appendChild(err);
+    }
+    box.appendChild(thumb);
+  }
+}
+
+function removePendingImage(id) {
+  const hit = pendingImages.find((x) => x.id === id);
+  if (hit) URL.revokeObjectURL(hit.previewUrl);
+  pendingImages = pendingImages.filter((x) => x.id !== id);
+  renderImagePreviews();
+}
+
+async function uploadOneImage(file) {
+  const item = { id: nextImageId++, name: file.name || "image", previewUrl: URL.createObjectURL(file), status: "uploading", path: "", error: "" };
+  pendingImages.push(item);
+  renderImagePreviews();
+  try {
+    const form = new FormData();
+    form.append("file", file, item.name);
+    const resp = await fetch("/attachments", { method: "POST", body: form });
+    if (!resp.ok) {
+      let detail = `上传失败（${resp.status}）`;
+      try { detail = (await resp.json()).detail || detail; } catch { /* 非 JSON 响应沿用默认文案 */ }
+      throw new Error(detail);
+    }
+    item.path = (await resp.json()).path;
+    item.status = "ready";
+  } catch (err) {
+    item.status = "error";
+    item.error = err.message;
+    setToast(`图片上传失败：${err.message}`);
+  }
+  renderImagePreviews();
+}
+
+function addImageFiles(files) {
+  const images = Array.from(files || []).filter((f) => f.type.startsWith("image/"));
+  if (!images.length) return false;
+  images.forEach(uploadOneImage);
+  return true;
+}
+
+function hasFiles(e) {
+  return Array.from(e.dataTransfer ? e.dataTransfer.types : []).includes("Files");
+}
+
 async function sendCurrent() {
-  const content = $("composerInput").value.trim();
-  if (!content) return;
+  const typed = $("composerInput").value.trim();
+  if (pendingImages.some((x) => x.status === "uploading")) {
+    setToast("图片还在上传，请稍候再发送");
+    return;
+  }
+  const images = pendingImages.filter((x) => x.status === "ready");
+  if (!typed && !images.length) return;
+  const content = typed || "[图片]"; // /inbox 要求 content 非空，纯图片消息给个占位正文
+  const attachments = images.map((x) => x.path);
+  // 与后端 stored_content() 的入库格式一致，loadMessages 才能把乐观显示的消息与历史记录对上
+  const shown = attachments.length ? `${content}\n${attachments.map((p) => `[图片: ${p.split(/[\\/]/).pop()}]`).join("\n")}` : content;
   const reqChannel = state.channel;
   const reqSession = state.sessionId;
   const key = scopedKey(reqChannel, reqSession);
@@ -351,12 +435,16 @@ async function sendCurrent() {
   const sender = $("senderInput").value.trim();
   const tags = $("tagsInput").value.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
   const role = kind === "event" ? "event" : "user";
-  const pendingItem = { id: nextPendingMsgId++, role, content };
+  const pendingItem = { id: nextPendingMsgId++, role, content: shown };
   if (!pendingUserMsgs[key]) pendingUserMsgs[key] = [];
   pendingUserMsgs[key].push(pendingItem);
 
   $("composerInput").value = "";
-  appendMessage(role, content);
+  // 发出即清空预览（防止重复发送）；请求失败时在 catch 里放回，不丢用户已选的图
+  const sentImages = pendingImages;
+  pendingImages = [];
+  renderImagePreviews();
+  appendMessage(role, shown);
   setToast(wait ? "正在思考..." : "已进入意识流队列");
 
   const metadata = {};
@@ -374,6 +462,7 @@ async function sendCurrent() {
         kind,
         tags,
         metadata,
+        attachments,
         wait,
       }),
     });
@@ -391,8 +480,11 @@ async function sendCurrent() {
     if (wait) {
       pendingUserMsgs[key] = (pendingUserMsgs[key] || []).filter((x) => x.id !== pendingItem.id);
     }
+    sentImages.forEach((x) => URL.revokeObjectURL(x.previewUrl));
     await Promise.all([loadStatus(), loadSessions(), loadSandboxFiles(), loadJobs()]);
   } catch (err) {
+    pendingImages = [...sentImages, ...pendingImages];
+    renderImagePreviews();
     pendingUserMsgs[key] = (pendingUserMsgs[key] || []).filter((x) => x.id !== pendingItem.id);
     setToast(`出错：${err.message}`);
     if (state.channel === reqChannel && state.sessionId === reqSession) {
@@ -481,6 +573,34 @@ $("composerInput").addEventListener("keydown", (e) => {
     e.preventDefault();
     sendCurrent();
   }
+});
+$("btnImage").onclick = () => $("imagePicker").click();
+$("imagePicker").onchange = (e) => { addImageFiles(e.target.files); e.target.value = ""; };
+// 粘贴：整个对话区（含输入框）；剪贴板里没有图片时不拦截，文字照常粘贴
+document.querySelector("main.main").addEventListener("paste", (e) => {
+  if (addImageFiles(e.clipboardData && e.clipboardData.files)) e.preventDefault();
+});
+// 拖拽：用计数器避免 dragenter/dragleave 在子元素间切换时遮罩闪烁；右侧沙箱面板在 main 之外，不受影响
+let dragDepth = 0;
+const dropZone = document.querySelector("main.main");
+dropZone.addEventListener("dragenter", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth++;
+  $("dropOverlay").classList.remove("hidden");
+});
+dropZone.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+dropZone.addEventListener("dragleave", (e) => {
+  if (!hasFiles(e)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) $("dropOverlay").classList.add("hidden");
+});
+dropZone.addEventListener("drop", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  $("dropOverlay").classList.add("hidden");
+  if (!addImageFiles(e.dataTransfer.files)) setToast("只支持拖入图片文件");
 });
 $("btnCloseSbPreview").onclick = () => $("sandboxPreviewModal").classList.add("hidden");
 $("sandboxPreviewModal").addEventListener("click", (ev) => {

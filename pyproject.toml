@@ -9,6 +9,7 @@ dependencies = [
     "openai>=1.50.0",
     "pillow>=13.0.0",
     "pystray>=0.19.5",
+    "python-multipart>=0.0.37",
     "pywebview>=6.2.1",
     "sqlmodel>=0.0.22",
     "uvicorn[standard]>=0.32.0",
