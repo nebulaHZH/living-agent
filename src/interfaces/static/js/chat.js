@@ -147,6 +147,7 @@ function openLightbox(src, alt) {
   if (!lightboxEl) {
     lightboxEl = document.createElement("div");
     lightboxEl.className = "lightbox";
+    lightboxEl.hidden = true; // 创建即隐藏，避免 appendChild 瞬间闪出黑底
     lightboxEl.setAttribute("role", "dialog");
     lightboxEl.setAttribute("aria-modal", "true");
     lightboxEl.setAttribute("aria-label", "图片预览");
