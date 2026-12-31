@@ -114,6 +114,29 @@ function applyMindActivity(act) {
   renderThinkingIndicator();
 }
 
+// 抽出历史里整行的 `[图片: 文件名]` 占位，返回剩余文字与文件名列表
+const IMAGE_LINE_RE = /^\[图片: ([^\]\r\n]+)\]$/;
+function splitImageLines(content) {
+  const names = [];
+  const rest = [];
+  for (const line of String(content).split("\n")) {
+    const m = IMAGE_LINE_RE.exec(line.trim());
+    if (m) names.push(m[1]);
+    else rest.push(line);
+  }
+  return { text: rest.join("\n").trim(), names };
+}
+
+function buildImage(name) {
+  const img = document.createElement("img");
+  img.className = "msg-image";
+  img.src = "/attachments/" + encodeURIComponent(name);
+  img.alt = name;
+  img.loading = "lazy";
+  img.addEventListener("click", () => window.open(img.src, "_blank", "noopener"));
+  return img;
+}
+
 function appendMessage(role, content, meta = "", isProactive = false) {
   const thinkingEl = $("thinkingBubble");
   if (thinkingEl) thinkingEl.remove();
@@ -124,10 +147,17 @@ function appendMessage(role, content, meta = "", isProactive = false) {
   if (role === "user") {
     const wrap = document.createElement("div");
     wrap.className = "msg-user-wrap";
+    const { text, names } = splitImageLines(content);
     const bubble = document.createElement("div");
     bubble.className = "msg-user";
-    bubble.textContent = content;
-    wrap.appendChild(bubble);
+    bubble.textContent = text;
+    // 只有图没有文字时不留空气泡；有文字时图片放进气泡内
+    if (text || !names.length) wrap.appendChild(bubble);
+    if (names.length) {
+      const box = text ? bubble : document.createElement("div");
+      names.forEach((n) => box.appendChild(buildImage(n)));
+      if (!text) wrap.appendChild(box);
+    }
     list.appendChild(wrap);
   } else if (role === "event") {
     const wrap = document.createElement("div");
