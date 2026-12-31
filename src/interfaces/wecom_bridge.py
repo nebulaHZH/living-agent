@@ -251,7 +251,7 @@ def _http_download(url: str, timeout: float) -> bytes:
 async def _default_connect(url: str) -> WsLike:
     import websockets  # 惰性导入：单测不依赖该包
 
-    return await websockets.connect(url)
+    return await websockets.connect(url, proxy=None)
 
 
 def _decode_frame(raw: str | bytes) -> JsonObj | None:
