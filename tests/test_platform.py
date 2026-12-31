@@ -210,7 +210,12 @@ class TestPlatformAndWatcher(unittest.TestCase):
             self.assertIn(asset, html)
             resp = client.get(asset)
             self.assertEqual(resp.status_code, 200, asset)
-            self.assertEqual(resp.headers.get("cache-control"), "no-store")
+            self.assertEqual(resp.headers.get("cache-control"), "no-cache, no-store, must-revalidate")
+            self.assertEqual(resp.headers.get("pragma"), "no-cache")
+
+        index = client.get("/")
+        self.assertEqual(index.headers.get("cache-control"), "no-cache, no-store, must-revalidate")
+        self.assertEqual(index.headers.get("pragma"), "no-cache")
 
 
 if __name__ == "__main__":
