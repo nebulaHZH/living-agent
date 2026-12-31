@@ -36,6 +36,14 @@ from src.storage.repositories import MessageRepository, OutboxRepository
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _STATIC_INDEX = _STATIC_DIR / "index.html"
+# 附件回显允许的扩展名 → Content-Type
+_ATTACHMENT_MEDIA_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
 
 
 class _NoCacheStaticFiles(StaticFiles):
@@ -338,6 +346,26 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"path": str(path), "name": path.name, "size": len(data)}
+
+    @app.get("/attachments/{name}")
+    def get_attachment(name: str) -> FileResponse:
+        """按文件名读取已上传的图片附件，供网页对话台回显。"""
+        if name in ("", ".", "..") or "/" in name or "\\" in name:
+            raise HTTPException(status_code=400, detail="invalid_name")
+        media_type = _ATTACHMENT_MEDIA_TYPES.get(Path(name).suffix.lower())
+        if media_type is None:
+            raise HTTPException(status_code=400, detail="unsupported_type")
+        root = attachments_dir().resolve()
+        target = (root / name).resolve()
+        if not target.is_relative_to(root):
+            raise HTTPException(status_code=400, detail="invalid_name")
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="file_not_found")
+        return FileResponse(
+            path=str(target),
+            media_type=media_type,
+            headers={"Cache-Control": "public, max-age=31536000, immutable"},
+        )
 
     @app.get("/sandbox/download")
     def download_sandbox_file(path: str) -> FileResponse:

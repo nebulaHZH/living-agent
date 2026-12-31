@@ -344,6 +344,7 @@
     word-break: break-word;
   }
 
+  .msg-image { border-radius: 8px; max-width: 240px; max-height: 240px; object-fit: cover; cursor: zoom-in; display: block; margin-top: 6px; }
   .msg-agent {
     display: flex;
     align-items: flex-start;
