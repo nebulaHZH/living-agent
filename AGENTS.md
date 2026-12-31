@@ -28,3 +28,4 @@
 
 - **单元测试与 SQLite 集成测试**：`uv run python -m unittest discover -s tests -v`
 - **静态类型检查（mypy 非 strict 基线，仅检查 `src/`）**：`scripts/typecheck.sh`（等价于 `uv run mypy`）；代码改动后须保持零报错。
+- **一键自我体检**：`uv run python scripts/selfcheck.py`（一条命令跑完单测 + 类型检查 + 状态汇总）。
