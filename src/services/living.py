@@ -169,6 +169,7 @@ class LivingAgentService:
         *,
         limit: int,
         include_minimal: bool,
+        source: str = "recall",
     ) -> list[dict[str, Any]]:
         query_vec = self.llm.embed(query)
         hits = self.hippocampus.search_memories(
@@ -183,7 +184,7 @@ class LivingAgentService:
         deltas = _merge_deltas([mem.triggered_deltas(now) for mem, _ in hits])
         if deltas:
             emotion.apply_deltas(deltas, now=now)
-            self.amygdala.save_emotion_state(emotion, source="recall")
+            self.amygdala.save_emotion_state(emotion, source=source)
 
         results: list[dict[str, Any]] = []
         for mem, sim in hits:
@@ -365,7 +366,9 @@ class LivingAgentService:
         current_time = _utc_now(now)
         emotion = self.amygdala.get_or_create_emotion_state()
         emotion.decay_to_baseline(current_time)
-        self.amygdala.save_emotion_state(emotion, source="decay")
+        # 睡眠整理由 MindLoop 以 kind="sleep_consolidate" 事件触发，历史快照据此标记来源
+        is_sleep = trigger_event is not None and trigger_event.kind == "sleep_consolidate"
+        self.amygdala.save_emotion_state(emotion, source="sleep" if is_sleep else "decay")
 
         if trigger_event is not None:
             channel = trigger_event.channel
@@ -386,6 +389,7 @@ class LivingAgentService:
                 current_time,
                 limit=5,
                 include_minimal=False,
+                source="sleep" if is_sleep else "recall",
             )
 
         history = self.messages.list_recent(scoped_session, limit=history_limit)
@@ -556,9 +560,9 @@ class LivingAgentService:
                 now=current_time,
                 reason=str(reason).strip() if reason is not None else None,
             )
-            self.amygdala.save_emotion_state(emotion, source="decision")
+            self.amygdala.save_emotion_state(emotion, source="sleep" if is_sleep else "decision")
 
-        act =str(decision.get("act") or "reply").strip().lower()
+        act = str(decision.get("act") or "reply").strip().lower()
         should_send = bool(decision.get("should_send", False)) and act != "silent"
         reply_message = str(decision.get("reply_message", "") or "").strip()
         target_channel, target_session_id = _normalize_target(

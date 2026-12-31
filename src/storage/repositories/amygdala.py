@@ -58,7 +58,10 @@ class AmygdalaRepository:
         return state
 
     def _append_history(self, state: EmotionState, source: str) -> None:
-        """追加 JSONL 快照；任何失败都只记日志，不影响主流程。"""
+        """追加 JSONL 快照；任何失败都只记日志，不影响主流程。
+
+        文件只追加（append-only），刻意不做轮转/截断；以后需要再加，不是遗漏。
+        """
         try:
             record = {
                 "ts": state.updated_at,
