@@ -183,7 +183,7 @@ class LivingAgentService:
         deltas = _merge_deltas([mem.triggered_deltas(now) for mem, _ in hits])
         if deltas:
             emotion.apply_deltas(deltas, now=now)
-            self.amygdala.save_emotion_state(emotion)
+            self.amygdala.save_emotion_state(emotion, source="recall")
 
         results: list[dict[str, Any]] = []
         for mem, sim in hits:
@@ -365,7 +365,7 @@ class LivingAgentService:
         current_time = _utc_now(now)
         emotion = self.amygdala.get_or_create_emotion_state()
         emotion.decay_to_baseline(current_time)
-        self.amygdala.save_emotion_state(emotion)
+        self.amygdala.save_emotion_state(emotion, source="decay")
 
         if trigger_event is not None:
             channel = trigger_event.channel
@@ -556,9 +556,9 @@ class LivingAgentService:
                 now=current_time,
                 reason=str(reason).strip() if reason is not None else None,
             )
-            self.amygdala.save_emotion_state(emotion)
+            self.amygdala.save_emotion_state(emotion, source="decision")
 
-        act = str(decision.get("act") or "reply").strip().lower()
+        act =str(decision.get("act") or "reply").strip().lower()
         should_send = bool(decision.get("should_send", False)) and act != "silent"
         reply_message = str(decision.get("reply_message", "") or "").strip()
         target_channel, target_session_id = _normalize_target(
