@@ -193,6 +193,25 @@ class TestPlatformAndWatcher(unittest.TestCase):
             if old_key is not None:
                 os.environ["OPENAI_API_KEY"] = old_key
 
+    def test_static_frontend_modules_served_without_cache(self) -> None:
+        app = create_app(engine=self.engine, llm=None, enable_background=False)
+        client = TestClient(app)
+
+        html = client.get("/").text
+        assets = [
+            "/static/css/app.css",
+            "/static/js/core.js",
+            "/static/js/chat.js",
+            "/static/js/inspector.js",
+            "/static/js/jobs.js",
+            "/static/js/settings.js",
+        ]
+        for asset in assets:
+            self.assertIn(asset, html)
+            resp = client.get(asset)
+            self.assertEqual(resp.status_code, 200, asset)
+            self.assertEqual(resp.headers.get("cache-control"), "no-store")
+
 
 if __name__ == "__main__":
     unittest.main()

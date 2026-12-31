@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy.engine import Engine
 from sqlmodel import Session
@@ -31,7 +32,15 @@ from src.services.worker import WorkerManager
 from src.storage.db import get_engine, init_db
 from src.storage.repositories import MessageRepository, OutboxRepository
 
-_STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
+_STATIC_INDEX = _STATIC_DIR / "index.html"
+
+
+class _NoCacheStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope: Any) -> Any:
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
 
 class ConsolidateRequest(BaseModel):
@@ -233,6 +242,7 @@ def create_app(
     app.state.mind = mind
     app.state.watcher = watcher
     app.state.workers = workers
+    app.mount("/static", _NoCacheStaticFiles(directory=str(_STATIC_DIR)), name="static")
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
