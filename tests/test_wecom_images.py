@@ -16,6 +16,7 @@ from src.agent.vision import (
     IMAGE_FAILED_NOTICE,
     MAX_IMAGE_BYTES,
     build_user_content,
+    image_to_data_url,
     save_attachment,
     stored_content,
 )
@@ -169,6 +170,21 @@ class TestMultimodal(unittest.TestCase):
         outside.write_bytes(_png())
         content = build_user_content("看图", [str(outside)], self.root)
         self.assertEqual(content, f"看图\n{IMAGE_FAILED_NOTICE}")
+
+    def test_container_path_falls_back_to_basename(self) -> None:
+        path = save_attachment(_png(), REQ_ID, self.root)
+        url = image_to_data_url(Path(f"/workspace/attachments/{path.name}"), self.root)
+        self.assertTrue(url.startswith("data:image/jpeg;base64,"))
+
+    def test_traversal_paths_still_rejected(self) -> None:
+        save_attachment(_png(), REQ_ID, self.root)
+        for bad in ("../../etc/passwd", "/etc/passwd", "foo/../../etc/passwd", "/workspace/attachments/..", ".."):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                image_to_data_url(Path(bad), self.root)
+
+    def test_inside_root_path_unchanged(self) -> None:
+        path = save_attachment(_png(), REQ_ID, self.root)
+        self.assertTrue(image_to_data_url(path, self.root).startswith("data:image/jpeg;base64,"))
 
     def test_service_expands_only_latest_message_images(self) -> None:
         engine = create_db_engine("sqlite://")

@@ -71,7 +71,14 @@ def image_to_data_url(path: Path, root: Path | None = None) -> str:
     base = (root or attachments_dir()).resolve()
     real = path.resolve()
     if not real.is_relative_to(base):
-        raise ValueError("附件路径不在附件目录内")
+        # 容器内路径（如 /workspace/attachments/x.png）与宿主机挂载目录不同：只按纯文件名回退到 base 下
+        name = path.name
+        if name in ("", ".", "..") or "/" in name or "\\" in name:
+            raise ValueError(f"附件路径不在附件目录内（尝试 {real}）")
+        candidate = (base / name).resolve()
+        if not (candidate.is_relative_to(base) and candidate.is_file()):
+            raise ValueError(f"附件路径不在附件目录内，回退路径也不可用（尝试 {real}、{candidate}）")
+        real = candidate
     if real.stat().st_size > MAX_IMAGE_BYTES:
         raise ValueError("图片超过大小上限")
     with Image.open(real) as src:
@@ -95,7 +102,7 @@ def build_user_content(text: str, paths: list[str], root: Path | None = None) ->
             url = image_to_data_url(Path(p), root)
         except Exception as exc:
             failed += 1
-            logger.warning("附件 %s 读取失败：%s", Path(p).name, exc)
+            logger.warning("附件 %s 读取失败（原始路径 %s）：%s", Path(p).name, p, exc)
             continue
         blocks.append({"type": "image_url", "image_url": {"url": url}})
     if failed:
