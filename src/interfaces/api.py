@@ -9,8 +9,9 @@ import os
 from pathlib import Path
 import sys
 from typing import Any
+from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -21,7 +22,7 @@ from src.agent.llm import LLMClient, LLMConfigStore, OpenAILLMClient, ToolSpec
 from src.agent.persona import MindStreamStore, PersonaStore
 from src.agent.project_reader import ProjectReader
 from src.agent.sandbox import DockerSandbox
-from src.agent.vision import stored_content
+from src.agent.vision import MAX_IMAGE_BYTES, attachments_dir, save_attachment, stored_content
 from src.agent.web_tools import WebTools
 from src.domain.event import EventPriority, IncomingEvent
 from src.interfaces.autostart import get_autostart_status, set_autostart
@@ -327,6 +328,16 @@ def create_app(
             return active_sandbox.write_bytes(path, data)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/attachments")
+    async def upload_attachment(file: UploadFile) -> dict[str, Any]:
+        """Web 对话台上传图片：落盘到附件目录，返回绝对路径供 /inbox 的 attachments 引用。"""
+        data = await file.read(MAX_IMAGE_BYTES + 1)  # 多读 1 字节即可判定超限，不把超大上传全读进内存
+        try:
+            path = save_attachment(data, uuid4().hex, attachments_dir())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"path": str(path), "name": path.name, "size": len(data)}
 
     @app.get("/sandbox/download")
     def download_sandbox_file(path: str) -> FileResponse:
