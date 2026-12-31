@@ -13,11 +13,14 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 import json
 import logging
+from pathlib import Path
 import secrets
 import time
 import urllib.parse
 import urllib.request
 from typing import Protocol
+
+from src.agent.vision import IMAGE_FAILED_NOTICE, MAX_IMAGE_BYTES, attachments_dir, save_attachment
 
 logger = logging.getLogger("wecom_bridge")
 
@@ -37,6 +40,7 @@ MAX_CONTENT_BYTES = 20480
 JsonObj = dict[str, object]
 HttpGet = Callable[[str], object]
 HttpPost = Callable[[str, JsonObj], object]
+Download = Callable[[str], bytes]  # 下载 URL 返回原图字节；失败/超限抛异常
 Sleep = Callable[[float], Awaitable[None]]
 
 
@@ -59,6 +63,9 @@ class BridgeConfig:
     secret: str = field(repr=False)  # 不进入 repr/日志
     base_url: str = DEFAULT_BASE_URL
     ws_url: str = DEFAULT_WS_URL
+    attachments_dir: Path = field(default_factory=attachments_dir)
+    # 仅有 media_id 时的下载地址模板（含 {media_id}），例如企微媒体下载接口；未配置则降级
+    media_url_template: str = ""
 
 
 @dataclass(frozen=True)
@@ -75,6 +82,19 @@ class ConnOptions:
 
 
 @dataclass(frozen=True)
+class ImageRef:
+    """企微 image 回调的图片信息。
+
+    假设（未对照官方文档确认）：body.image 里可能是 url，也可能是 media_id（+ aeskey）。
+    若 url 指向的是用 aeskey 加密的内容，下载后嗅探不到图片头，会按「格式不支持」降级。
+    """
+
+    url: str = ""
+    media_id: str = ""
+    aeskey: str = ""
+
+
+@dataclass(frozen=True)
 class InboundMessage:
     req_id: str
     session_id: str
@@ -83,6 +103,7 @@ class InboundMessage:
     chattype: str
     msgid: str
     aibotid: str
+    images: tuple[ImageRef, ...] = ()
 
 
 # ---------------------------------------------------------------- 纯函数
@@ -112,11 +133,21 @@ def parse_inbound_frame(frame: Mapping[str, object]) -> InboundMessage | None:
         return None
     req_id = frame_req_id(frame)
     body = _obj(frame.get("body"))
-    if not req_id or body.get("msgtype") != "text":
+    msgtype = body.get("msgtype")
+    if not req_id or msgtype not in ("text", "image"):
         return None
-    content = _str(_obj(body.get("text")).get("content"))
-    if not content.strip():
-        return None
+    images: tuple[ImageRef, ...] = ()
+    if msgtype == "image":
+        image = _obj(body.get("image"))
+        ref = ImageRef(url=_str(image.get("url")), media_id=_str(image.get("media_id")), aeskey=_str(image.get("aeskey")))
+        if not ref.url and not ref.media_id:
+            return None  # 缺少可用的图片信息，无从获取
+        images = (ref,)
+        content = ""
+    else:
+        content = _str(_obj(body.get("text")).get("content"))
+        if not content.strip():
+            return None
     sender = _str(_obj(body.get("from")).get("userid"))
     chattype = _str(body.get("chattype")) or "single"
     chatid = _str(body.get("chatid"))
@@ -131,6 +162,7 @@ def parse_inbound_frame(frame: Mapping[str, object]) -> InboundMessage | None:
         chattype=chattype,
         msgid=_str(body.get("msgid")),
         aibotid=_str(body.get("aibotid")),
+        images=images,
     )
 
 
@@ -180,7 +212,14 @@ def load_config(env: Mapping[str, str]) -> BridgeConfig:
     if not base_url.startswith(("http://", "https://")):
         raise ValueError("AGENT_BASE_URL 必须以 http:// 或 https:// 开头")
     ws_url = env.get("WECOM_WS_URL", "").strip() or DEFAULT_WS_URL
-    return BridgeConfig(bot_id=bot_id, secret=secret, base_url=base_url.rstrip("/"), ws_url=ws_url)
+    media_url = env.get("WECOM_MEDIA_URL_TEMPLATE", "").strip()
+    return BridgeConfig(
+        bot_id=bot_id,
+        secret=secret,
+        base_url=base_url.rstrip("/"),
+        ws_url=ws_url,
+        media_url_template=media_url,
+    )
 
 
 # ---------------------------------------------------------------- HTTP / WS 默认实现
@@ -196,6 +235,17 @@ def _http_post_json(url: str, payload: JsonObj, timeout: float) -> object:
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.load(resp)
+
+
+def _http_download(url: str, timeout: float) -> bytes:
+    """下载图片字节；只允许 http(s)，超过单张上限立即中止。"""
+    if not url.startswith(("http://", "https://")):
+        raise ValueError("图片地址不是 http(s)")
+    with urllib.request.urlopen(url, timeout=timeout) as resp:
+        data: bytes = resp.read(MAX_IMAGE_BYTES + 1)
+    if len(data) > MAX_IMAGE_BYTES:
+        raise ValueError("图片超过大小上限")
+    return data
 
 
 async def _default_connect(url: str) -> WsLike:
@@ -226,6 +276,7 @@ class WecomBridge:
         sleep: Sleep = asyncio.sleep,
         http_get: HttpGet | None = None,
         http_post: HttpPost | None = None,
+        download: Download | None = None,
     ) -> None:
         self.config = config
         self.options = options
@@ -233,6 +284,7 @@ class WecomBridge:
         self._sleep = sleep
         self._http_get = http_get or (lambda url: _http_get_json(url, options.request_timeout))
         self._http_post = http_post or (lambda url, payload: _http_post_json(url, payload, options.request_timeout))
+        self._download = download or (lambda url: _http_download(url, options.request_timeout))
         self._req_ids: OrderedDict[str, str] = OrderedDict()
         self._pending: dict[str, asyncio.Future[JsonObj]] = {}
         self._attempt = 0
@@ -328,13 +380,35 @@ class WecomBridge:
                 if not fut.done():
                     fut.set_exception(ConnectionError("连接已关闭"))
 
+    def _fetch_image(self, msg: InboundMessage, ref: ImageRef) -> str:
+        """下载并落盘一张图片，返回本地路径；任何失败抛异常，由调用方降级。"""
+        url = ref.url
+        if not url:
+            template = self.config.media_url_template
+            if not template:
+                raise ValueError("仅有 media_id 且未配置 WECOM_MEDIA_URL_TEMPLATE，无法下载")
+            url = template.format(media_id=urllib.parse.quote(ref.media_id, safe=""))
+        data = self._download(url)
+        return str(save_attachment(data, msg.req_id, self.config.attachments_dir))
+
     async def _on_message(self, msg: InboundMessage) -> None:
         remember_req_id(self._req_ids, msg.session_id, msg.req_id, self.options.queue_limit)
         is_group = msg.chattype == "group"
+        content = msg.content
+        attachments: list[str] = []
+        for ref in msg.images:
+            try:
+                attachments.append(await asyncio.to_thread(self._fetch_image, msg, ref))
+            except Exception as exc:  # 下载失败/超限/格式不支持：文本照常送达并附失败说明
+                logger.warning("图片获取失败 req_id=%s：%s", msg.req_id, exc)
+                content = f"{content}\n{IMAGE_FAILED_NOTICE}".strip()
+        if attachments and not content.strip():
+            content = "[用户发来一张图片]"  # /inbox 要求 content 非空
         payload: JsonObj = {
             "channel": CHANNEL,
             "session_id": msg.session_id,
-            "content": msg.content,
+            "content": content,
+            "attachments": attachments,
             "sender": msg.sender,
             "metadata": {
                 "req_id": msg.req_id,

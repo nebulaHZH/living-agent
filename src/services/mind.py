@@ -15,6 +15,7 @@ from sqlmodel import Session
 
 from src.agent.llm import LLMClient, ToolSpec
 from src.agent.persona import MindStreamStore, PersonaStore
+from src.agent.vision import stored_content
 from src.domain.amygdala import _utc_now
 from src.domain.event import EventPriority, IncomingEvent
 from src.services.living import LivingAgentService, _default_mind_stream_store, _is_quiet_hour, _outbox_dict
@@ -263,7 +264,7 @@ class MindLoop:
                     MessageRepository(session).add_message(
                         session_id=event.scoped_session_id,
                         role="user",
-                        content=event.content,
+                        content=stored_content(event.content, event.attachments),
                         now=event.created_at,
                     )
             return {"accepted": False, "queued": False, "reason": reason}
@@ -282,6 +283,7 @@ class MindLoop:
                 prev_event, handle = existing
                 handle.cancel()
                 prev_event.content = f"{prev_event.content}\n{event.content}"
+                prev_event.attachments = [*prev_event.attachments, *event.attachments]
                 prev_event.priority = min(prev_event.priority, event.priority)
                 merged = prev_event
             else:

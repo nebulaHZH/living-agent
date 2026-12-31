@@ -13,6 +13,7 @@ from sqlmodel import Session
 
 from src.agent.llm import LLMClient, ToolSpec
 from src.agent.persona import MindStreamStore, PersonaStore
+from src.agent.vision import build_user_content, stored_content
 from src.domain.amygdala import EmotionState, _clamp, _parse_iso, _utc_now
 from src.domain.event import IncomingEvent
 from src.domain.hippocampus import Memory
@@ -525,6 +526,9 @@ class LivingAgentService:
             *[{"role": m.role, "content": m.content} for m in history],
             {"role": "user", "content": "\n".join(lines)},
         ]
+        # 只展开最近一条（本轮触发）用户消息的图片；历史消息里只有 [图片: 文件名] 占位
+        if trigger_event is not None and trigger_event.kind == "message" and trigger_event.attachments:
+            messages[-1]["content"] = build_user_content("\n".join(lines), trigger_event.attachments)
 
         tool_sent_outboxes: list[dict[str, Any]] = []
 
@@ -598,7 +602,7 @@ class LivingAgentService:
             self.messages.add_message(
                 session_id=scoped_session,
                 role="user",
-                content=trigger_event.content,
+                content=stored_content(trigger_event.content, trigger_event.attachments),
                 now=current_time,
             )
 
