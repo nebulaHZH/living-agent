@@ -33,13 +33,7 @@ _SUPPORTED_AGENTS = {"claude", "codex", "pi", "agy"}
 _WORKTREE_ROOT_NAME = ".living-agent-worktrees"
 
 
-_CLAUDE_ALLOWED_TOOLS = (
-    "Read,Edit,Write,Glob,Grep,"
-    "Bash(uv run python -m unittest *),"
-    "Bash(pytest *),"
-    "Bash(git status*),"
-    "Bash(git diff*)"
-)
+_CLAUDE_ALLOWED_TOOLS = "Read,Edit,Write,Glob,Grep,Bash"
 
 
 def _build_cli_cmd(agent: str, prompt: str, *, session_id: str = "", resume: bool = False) -> list[str]:

@@ -245,7 +245,7 @@ class DesktopCompanionApp:
 
         self.window = webview.create_window(
             title=APP_TITLE,
-            url=BASE_URL,
+            url=f"{BASE_URL}/?v={int(time.time())}",
             width=1320,
             height=840,
             min_size=(980, 660),

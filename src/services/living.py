@@ -221,7 +221,8 @@ class LivingAgentService:
             last_time = _parse_iso(latest.created_at)
             if last_time is not None:
                 elapsed_hours = (_utc_now(now) - last_time).total_seconds() / 3600.0
-                if 0.0 <= elapsed_hours < min_cooldown_hours:
+                effective_cooldown = min_cooldown_hours * (2 ** max(0, unanswered - 1))
+                if 0.0 <= elapsed_hours < effective_cooldown:
                     return False, "cooldown"
 
         return True, ""
@@ -284,6 +285,22 @@ class LivingAgentService:
             self.hippocampus.save_memory(target)
             return {"action": "emphasize", "memory_id": target.id}
 
+        def _manage_notes(action: str, text: str = "", note_id: str = "", kind: str = "todo") -> dict[str, Any]:
+            act = str(action or "").strip().lower()
+            if act == "add":
+                try:
+                    note = self.mind_stream.add_note(text, kind=kind, author="agent", now=now)
+                except ValueError as exc:
+                    return {"error": str(exc)}
+                return {"action": "add", "note": note}
+            if act in {"done", "undone"}:
+                updated = self.mind_stream.toggle_note(note_id, done=(act == "done"), now=now)
+                return {"action": act, "note": updated} if updated else {"error": "note_not_found"}
+            if act == "remove":
+                ok = self.mind_stream.delete_note(note_id)
+                return {"action": "remove", "deleted": ok}
+            return {"error": f"unsupported_action: {act}"}
+
         builtins = [
             ToolSpec(
                 name="recall_memories",
@@ -323,6 +340,21 @@ class LivingAgentService:
                     "required": ["memory_id"],
                 },
                 handler=_emphasize,
+            ),
+            ToolSpec(
+                name="manage_notes",
+                description="读写共享便利贴（todo 一次性待办 / routine 常驻日常习惯）：可 add 新增、done 勾选完成、remove 删除。",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["add", "done", "undone", "remove"]},
+                        "text": {"type": "string", "description": "action=add 时必填，简短明确的待办或日常习惯"},
+                        "kind": {"type": "string", "enum": ["todo", "routine"], "default": "todo"},
+                        "note_id": {"type": "string", "description": "action=done/undone/remove 时必填的便利贴 ID"},
+                    },
+                    "required": ["action"],
+                },
+                handler=_manage_notes,
             ),
         ]
         if send_message_handler is not None:
@@ -428,6 +460,18 @@ class LivingAgentService:
             lines.append("刚才心里闪过的念头：")
             for t_item in stream_state["thoughts"]:
                 lines.append(f"- {t_item['text']}")
+        all_notes = stream_state.get("notes", [])
+        routines = [n for n in all_notes if n.get("kind") == "routine"]
+        open_todos = [n for n in all_notes if n.get("kind") != "routine" and not n.get("done")]
+        if routines:
+            lines.append("常驻习惯/提醒（长期有效，不用勾掉，空闲时记得顺手照看）：")
+            for n_item in routines:
+                lines.append(f"- [{n_item['id']}] {n_item['text']}")
+        if open_todos:
+            lines.append("便利贴待办（空闲时可自主挑一件能做的去推进，有进展主动跟对方说，做完用 manage_notes 勾选完成）：")
+            for n_item in open_todos:
+                who = "对方贴的" if n_item.get("author") == "user" else "自己记的"
+                lines.append(f"- [{n_item['id']}] {n_item['text']}（{who}）")
         if stream_state["curiosities"]:
             lines.append("心里一直惦记着的事：")
             for c_item in stream_state["curiosities"]:
@@ -550,9 +594,16 @@ class LivingAgentService:
 
         deltas = decision.get("emotion_deltas")
         if isinstance(deltas, dict) and deltas:
+            clean_deltas = dict(deltas)
+            # 防止后台自省或低精力时正反馈自扣精力到归零
+            raw_energy_delta = clean_deltas.get("energy")
+            if isinstance(raw_energy_delta, (int, float)) and raw_energy_delta < 0:
+                is_bg = trigger_event is not None and trigger_event.kind in {"internal_think", "spontaneous_think"}
+                if is_bg or emotion.energy <= 0.4:
+                    clean_deltas.pop("energy", None)
             reason = decision.get("reason")
             emotion.apply_deltas(
-                deltas,
+                clean_deltas,
                 now=current_time,
                 reason=str(reason).strip() if reason is not None else None,
             )
@@ -871,6 +922,7 @@ class LivingAgentService:
             "mind_stream": {
                 "thoughts": stream["thoughts"],
                 "curiosities": stream["curiosities"],
+                "notes": stream["notes"],
                 "last_interaction_at": stream["last_interaction_at"],
                 "elapsed_hint": self.mind_stream.format_elapsed_since_interaction(current_time),
             },

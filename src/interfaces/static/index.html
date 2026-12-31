@@ -984,6 +984,158 @@
     vertical-align: middle;
   }
   .wecom-dot.on { background: var(--sage); }
+
+  /* ── Shared Sticky Notes ── */
+  .note-add-row { display: flex; gap: 6px; }
+  .note-add-row .field { flex: 1; padding: 6px 9px; font-size: 12px; min-width: 0; }
+  .note-kind-select {
+    padding: 5px 6px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--canvas);
+    font-size: 11.5px;
+    color: var(--muted);
+    flex-shrink: 0;
+    outline: none;
+  }
+  .note-item.routine { background: var(--card); border-color: rgba(201, 130, 43, 0.35); }
+  .note-pin {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--amber-bg);
+    color: var(--amber-ink);
+    flex-shrink: 0;
+    margin-top: 2px;
+  }
+  .note-add-btn {
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: var(--ink-primary);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 500;
+    flex-shrink: 0;
+  }
+  .note-add-btn:hover { opacity: 0.88; }
+  .note-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 7px 9px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--canvas);
+    font-size: 12.5px;
+    line-height: 1.45;
+  }
+  .note-item.done { opacity: 0.58; }
+  .note-item input[type="checkbox"] {
+    margin-top: 2px;
+    accent-color: var(--sage);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .note-body { flex: 1; min-width: 0; word-break: break-word; }
+  .note-item.done .note-text { text-decoration: line-through; color: var(--muted); }
+  .note-meta { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .note-author {
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--surface-soft);
+    color: var(--muted);
+  }
+  .note-author.agent { background: var(--sage-bg); color: var(--sage); }
+  .note-del {
+    font-size: 13px;
+    line-height: 1;
+    padding: 1px 4px;
+    border-radius: 4px;
+    color: var(--subtle);
+    opacity: 0;
+  }
+  .note-item:hover .note-del { opacity: 1; }
+  .note-del:hover { color: #b71c1c; background: rgba(183, 28, 28, 0.08); }
+
+  /* ── Sandbox Collapsible File Tree ── */
+  .sb-tree {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .sb-dir-row, .sb-file-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 8px;
+    border-radius: 7px;
+    font-size: 12.5px;
+    min-width: 0;
+  }
+  .sb-dir-row {
+    width: 100%;
+    text-align: left;
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .sb-dir-row:hover, .sb-file-row:hover { background: var(--surface-soft); }
+  .sb-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .sb-dir-count { font-size: 11px; color: var(--subtle); flex-shrink: 0; }
+  .sb-file-right { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .sb-file-size { font-size: 11px; color: var(--subtle); }
+  .sb-file-name-btn {
+    min-width: 0;
+    flex: 1;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+    padding: 0;
+    color: var(--ink);
+  }
+  .sb-file-name-btn:hover { color: #2b547e; text-decoration: underline; }
+  .sb-del-btn {
+    font-size: 12px;
+    line-height: 1;
+    padding: 2px 5px;
+    border-radius: 5px;
+    color: var(--subtle);
+    opacity: 0;
+  }
+  .sb-file-row:hover .sb-del-btn { opacity: 1; }
+  .sb-del-btn:hover { color: #b71c1c; background: rgba(183, 28, 28, 0.08); }
+  .sb-preview-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 18px;
+    min-height: 0;
+    font-size: 13px;
+    line-height: 1.65;
+  }
+  .sb-preview-pre {
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.55;
+  }
   .diff-side-view {
     display: flex;
     flex-direction: column;
@@ -1533,10 +1685,32 @@
             <div class="gauge-fill amber" id="aroBar" style="width:30%;"></div>
           </div>
         </div>
+        <div>
+          <div class="gauge-label"><span>精力 Energy</span><span class="tabular" id="energyVal">0.70</span></div>
+          <div class="gauge-track">
+            <div class="gauge-fill" id="energyBar" style="width:70%;"></div>
+          </div>
+        </div>
         <div class="btn-grid">
           <button class="sec-btn" id="btnThink">触发内省</button>
           <button class="sec-btn" id="btnConsolidate">整理记忆</button>
         </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">便利贴 · 待办</span>
+          <span class="pill-muted tabular" id="noteCount">0 条</span>
+        </div>
+        <div class="note-add-row">
+          <select class="note-kind-select" id="noteKindSelect" title="便利贴类型">
+            <option value="todo">待办</option>
+            <option value="routine">常驻</option>
+          </select>
+          <input class="field" id="noteInput" type="text" placeholder="贴一条待办或常驻习惯..." />
+          <button class="note-add-btn" id="btnAddNote" type="button">添加</button>
+        </div>
+        <div class="mem-list" id="noteList"></div>
       </section>
 
       <section class="card">
@@ -1737,6 +1911,21 @@
         <button class="pri-btn" id="btnSaveWecom" type="button">保存企业微信</button>
       </div>
     </div>
+  </div>
+</div>
+
+<div class="modal-backdrop hidden" id="sandboxPreviewModal">
+  <div class="modal settings-modal" style="max-width:680px;max-height:82vh;" role="dialog" aria-modal="true" aria-label="沙箱文件预览">
+    <div class="settings-head" style="padding:14px 18px;">
+      <div class="card-head">
+        <span id="sbPreviewTitle" style="font-size:14px;font-weight:600;word-break:break-all;">文件预览</span>
+        <div style="display:inline-flex;align-items:center;gap:8px;flex-shrink:0;">
+          <a class="dl-link" id="sbPreviewDownload" href="#">下载</a>
+          <button class="icon-btn" id="btnCloseSbPreview" type="button">关闭</button>
+        </div>
+      </div>
+    </div>
+    <div class="sb-preview-body" id="sbPreviewContent"></div>
   </div>
 </div>
 
@@ -2266,14 +2455,17 @@ async function loadStatus() {
   const e = data.emotion;
   const val = Number(e.valence || 0);
   const aro = Number(e.arousal || 0);
+  const eng = Number(e.energy ?? 0.7);
   const signedVal = `${val >= 0 ? "+" : ""}${val.toFixed(2)}`;
 
   $("valVal").textContent = signedVal;
   $("aroVal").textContent = aro.toFixed(2);
+  $("energyVal").textContent = `${Math.round(Math.max(0, Math.min(1, eng)) * 100)}%`;
   const halfWidth = Math.min(50, Math.abs(val) * 50);
   $("valBar").style.width = `${halfWidth}%`;
   $("valBar").style.marginLeft = val >= 0 ? "50%" : `${50 - halfWidth}%`;
   $("aroBar").style.width = `${Math.round(Math.max(0, Math.min(1, aro)) * 100)}%`;
+  $("energyBar").style.width = `${Math.round(Math.max(0, Math.min(1, eng)) * 100)}%`;
 
   $("moodHint").textContent = e.mood_hint || "心情平和自然";
   $("moodReason").textContent = e.last_reason ? `原因：${e.last_reason}` : "暂无近期情绪波动原因";
@@ -2285,6 +2477,8 @@ async function loadStatus() {
 
   const stream = data.mind_stream || {};
   $("elapsedHint").textContent = stream.elapsed_hint || "";
+
+  renderNotes(stream.notes || []);
 
   const curiosities = stream.curiosities || [];
   $("curiosityCount").textContent = `${curiosities.length}/3`;
@@ -2375,9 +2569,164 @@ async function loadStatus() {
   }
 }
 
-async function loadSandboxFiles() {
-  const files = await api("/sandbox/files");
-  $("fileCount").textContent = `${files.length} 个文件`;
+function renderNotes(notes) {
+  const routines = notes.filter((n) => n.kind === "routine");
+  const openTodos = notes.filter((n) => n.kind !== "routine" && !n.done);
+  const doneTodos = notes.filter((n) => n.kind !== "routine" && n.done);
+  const parts = [];
+  if (routines.length) parts.push(`${routines.length} 常驻`);
+  if (openTodos.length || !parts.length) parts.push(`${openTodos.length} 待办`);
+  $("noteCount").textContent = parts.join(" · ");
+  const box = $("noteList");
+  box.innerHTML = "";
+  if (!notes.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-mini";
+    empty.textContent = "还没有便利贴，贴几条待办或常驻习惯让氢仔主动推进吧";
+    box.appendChild(empty);
+    return;
+  }
+  const ordered = [
+    ...routines.reverse(),
+    ...openTodos.reverse(),
+    ...doneTodos.reverse(),
+  ];
+  for (const n of ordered) {
+    const isRoutine = n.kind === "routine";
+    const row = document.createElement("div");
+    row.className = "note-item" + (isRoutine ? " routine" : (n.done ? " done" : ""));
+
+    if (isRoutine) {
+      const pin = document.createElement("span");
+      pin.className = "note-pin";
+      pin.textContent = "常驻";
+      row.appendChild(pin);
+    } else {
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = Boolean(n.done);
+      cb.onchange = async () => {
+        try {
+          await api(`/notes/${encodeURIComponent(n.id)}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ done: cb.checked }),
+          });
+          await loadStatus();
+        } catch (err) {
+          cb.checked = !cb.checked;
+          setToast(`更新便利贴失败：${err.message}`);
+        }
+      };
+      row.appendChild(cb);
+    }
+
+    const body = document.createElement("div");
+    body.className = "note-body";
+    const text = document.createElement("span");
+    text.className = "note-text";
+    text.textContent = n.text;
+    body.appendChild(text);
+
+    const meta = document.createElement("div");
+    meta.className = "note-meta";
+    const author = document.createElement("span");
+    author.className = "note-author" + (n.author === "agent" ? " agent" : "");
+    author.textContent = n.author === "agent" ? "氢仔" : "你";
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "note-del";
+    del.title = "删除";
+    del.textContent = "×";
+    del.onclick = async () => {
+      try {
+        await api(`/notes/${encodeURIComponent(n.id)}`, { method: "DELETE" });
+        await loadStatus();
+      } catch (err) {
+        setToast(`删除便利贴失败：${err.message}`);
+      }
+    };
+    meta.append(author, del);
+    row.append(body, meta);
+    box.appendChild(row);
+  }
+}
+
+async function addNoteFromInput() {
+  const input = $("noteInput");
+  const text = input.value.trim();
+  if (!text) return;
+  const kind = $("noteKindSelect").value || "todo";
+  input.value = "";
+  try {
+    await api("/notes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, kind }),
+    });
+    await loadStatus();
+    setToast(kind === "routine" ? "已贴上常驻提醒" : "已贴上待办便利贴");
+  } catch (err) {
+    input.value = text;
+    setToast(`添加便利贴失败：${err.message}`);
+  }
+}
+
+const PREVIEWABLE_EXT_RE = /\.(md|markdown|txt|py|js|ts|jsx|tsx|json|ya?ml|toml|ini|cfg|csv|tsv|html?|css|sh|bash|zsh|sql|log|xml|env)$/i;
+
+async function openSandboxPreview(filePath) {
+  $("sbPreviewTitle").textContent = filePath;
+  $("sbPreviewDownload").href = `/sandbox/download?path=${encodeURIComponent(filePath)}`;
+  $("sbPreviewContent").innerHTML = "<div class=\"empty-mini\">正在加载预览...</div>";
+  $("sandboxPreviewModal").classList.remove("hidden");
+  try {
+    const data = await api(`/sandbox/preview?path=${encodeURIComponent(filePath)}`);
+    const body = $("sbPreviewContent");
+    body.innerHTML = "";
+    if (/\.md$|\.markdown$/i.test(filePath)) {
+      const md = document.createElement("div");
+      md.className = "md-body";
+      md.innerHTML = renderMarkdownHTML(data.content || "");
+      body.appendChild(md);
+    } else {
+      const pre = document.createElement("pre");
+      pre.className = "sb-preview-pre";
+      pre.textContent = data.content || "（空文件）";
+      body.appendChild(pre);
+    }
+    if (data.truncated) {
+      const hint = document.createElement("div");
+      hint.className = "modal-hint";
+      hint.style.marginTop = "10px";
+      hint.textContent = "文件内容较长已截断，完整内容请点击右上角下载查看。";
+      body.appendChild(hint);
+    }
+  } catch (err) {
+    $("sbPreviewContent").innerHTML = `<div class="empty-mini">无法预览：${err.message}</div>`;
+  }
+}
+
+async function deleteSandboxFileItem(filePath) {
+  if (!window.confirm(`确定删除沙箱文件「${filePath}」吗？`)) return;
+  try {
+    await api(`/sandbox/file?path=${encodeURIComponent(filePath)}`, { method: "DELETE" });
+    await loadSandboxFiles();
+    setToast(`已删除 ${filePath}`);
+  } catch (err) {
+    setToast(`删除失败：${err.message}`);
+  }
+}
+
+const collapsedSandboxDirs = new Set();
+let cachedSandboxFiles = [];
+
+function countTreeFiles(node) {
+  let n = node.files.length;
+  for (const d of node.dirs) n += countTreeFiles(d);
+  return n;
+}
+
+function renderSandboxTree(files) {
   const box = $("sandboxFiles");
   box.innerHTML = "";
   if (!files.length) {
@@ -2387,29 +2736,87 @@ async function loadSandboxFiles() {
     box.appendChild(empty);
     return;
   }
-  for (const f of files) {
-    const card = document.createElement("div");
-    card.className = "file-card";
-    const info = document.createElement("div");
-    info.className = "file-info";
-    const pathEl = document.createElement("div");
-    pathEl.className = "file-path";
-    pathEl.title = f.path;
-    pathEl.textContent = f.path;
-    const metaEl = document.createElement("div");
-    metaEl.className = "file-meta tabular";
-    metaEl.textContent = formatBytes(f.size);
-    info.appendChild(pathEl);
-    info.appendChild(metaEl);
+  const tree = buildFileTree(files);
+  const wrap = document.createElement("div");
+  wrap.className = "sb-tree";
 
-    const dl = document.createElement("a");
-    dl.className = "dl-link";
-    dl.href = `/sandbox/download?path=${encodeURIComponent(f.path)}`;
-    dl.textContent = "下载";
-    card.appendChild(info);
-    card.appendChild(dl);
-    box.appendChild(card);
-  }
+  const renderNode = (node, depth) => {
+    for (const dir of node.dirs) {
+      const isCollapsed = collapsedSandboxDirs.has(dir.fullPath);
+      const dirBtn = document.createElement("button");
+      dirBtn.type = "button";
+      dirBtn.className = "sb-dir-row";
+      dirBtn.style.paddingLeft = `${8 + depth * 14}px`;
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "sb-name";
+      nameEl.title = dir.fullPath;
+      nameEl.textContent = `${isCollapsed ? "▸" : "▾"} ${dir.label}/`;
+
+      const cntEl = document.createElement("span");
+      cntEl.className = "sb-dir-count tabular";
+      cntEl.textContent = String(countTreeFiles(dir));
+
+      dirBtn.append(nameEl, cntEl);
+      dirBtn.onclick = () => {
+        if (isCollapsed) collapsedSandboxDirs.delete(dir.fullPath);
+        else collapsedSandboxDirs.add(dir.fullPath);
+        renderSandboxTree(cachedSandboxFiles);
+      };
+      wrap.appendChild(dirBtn);
+      if (!isCollapsed) renderNode(dir, depth + 1);
+    }
+    for (const f of node.files) {
+      const row = document.createElement("div");
+      row.className = "sb-file-row";
+      row.style.paddingLeft = `${8 + depth * 14}px`;
+
+      const canPreview = PREVIEWABLE_EXT_RE.test(f.basename) || !f.basename.includes(".");
+      let nameEl;
+      if (canPreview) {
+        nameEl = document.createElement("button");
+        nameEl.type = "button";
+        nameEl.className = "sb-file-name-btn";
+        nameEl.title = `点击预览 ${f.path}`;
+        nameEl.textContent = f.basename;
+        nameEl.onclick = () => openSandboxPreview(f.path);
+      } else {
+        nameEl = document.createElement("span");
+        nameEl.className = "sb-name";
+        nameEl.title = f.path;
+        nameEl.textContent = f.basename;
+      }
+
+      const right = document.createElement("span");
+      right.className = "sb-file-right";
+      const sizeEl = document.createElement("span");
+      sizeEl.className = "sb-file-size tabular";
+      sizeEl.textContent = formatBytes(f.size);
+      const dl = document.createElement("a");
+      dl.className = "dl-link";
+      dl.href = `/sandbox/download?path=${encodeURIComponent(f.path)}`;
+      dl.textContent = "下载";
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "sb-del-btn";
+      delBtn.title = "删除文件";
+      delBtn.textContent = "×";
+      delBtn.onclick = () => deleteSandboxFileItem(f.path);
+      right.append(sizeEl, dl, delBtn);
+
+      row.append(nameEl, right);
+      wrap.appendChild(row);
+    }
+  };
+  renderNode(tree, 0);
+  box.appendChild(wrap);
+}
+
+async function loadSandboxFiles() {
+  const files = await api("/sandbox/files");
+  cachedSandboxFiles = files;
+  $("fileCount").textContent = `${files.length} 个文件`;
+  renderSandboxTree(files);
 }
 
 const JOB_STATUS_META = {
@@ -2787,6 +3194,17 @@ $("composerInput").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     sendCurrent();
+  }
+});
+$("btnCloseSbPreview").onclick = () => $("sandboxPreviewModal").classList.add("hidden");
+$("sandboxPreviewModal").addEventListener("click", (ev) => {
+  if (ev.target === $("sandboxPreviewModal")) $("sandboxPreviewModal").classList.add("hidden");
+});
+$("btnAddNote").onclick = addNoteFromInput;
+$("noteInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.isComposing) {
+    e.preventDefault();
+    addNoteFromInput();
   }
 });
 $("btnThink").onclick = async () => {

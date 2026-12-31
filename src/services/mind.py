@@ -52,6 +52,7 @@ class MindLoop:
         history_limit: int = 12,
         archive_min_overflow: int = 6,
         proactive_cooldown_hours: float = 0.15,
+        max_unanswered: int = 3,
         enable_spontaneous: bool = True,
         daily_wander_budget: int | None = None,
         wander_threshold_range: tuple[float, float] = (12.0, 28.0),
@@ -75,6 +76,7 @@ class MindLoop:
         self.history_limit = max(1, int(history_limit))
         self.archive_min_overflow = max(1, int(archive_min_overflow))
         self.proactive_cooldown_hours = max(0.0, float(proactive_cooldown_hours))
+        self.max_unanswered = max(1, int(max_unanswered))
         self.enable_spontaneous = bool(enable_spontaneous)
         self.daily_wander_budget = max(0, int(daily_wander_budget)) if daily_wander_budget is not None else None
         low_w = max(1.0, float(wander_threshold_range[0]))
@@ -392,8 +394,8 @@ class MindLoop:
                                 channel=target_ch,
                                 session_id=target_sid,
                                 content=(
-                                    "这会儿没人找你，你一个人待着，脑子里随便转了转最近惦记的事。"
-                                    "不想说话就安静自己琢磨、翻翻回忆或在工作台折腾点东西；真想到好玩的再跟对方聊。"
+                                    "这会儿没人找你，先看一眼便利贴里有没有能顺手推进的事，或者逛逛感兴趣的内容、折腾点小东西。"
+                                    "有新进展、好玩发现或想聊的话题就自然跟对方说一声，不用过度拘谨。"
                                 ),
                                 kind="spontaneous_think",
                                 source="system",
@@ -506,6 +508,9 @@ class MindLoop:
                         on_outbox=self._broadcast_outbox,
                     )
                     cons_res = service.consolidate_memories(now=current_time)
+                    emotion = service.amygdala.get_or_create_emotion_state()
+                    emotion.rest_reset(now=current_time)
+                    service.amygdala.save_emotion_state(emotion)
                     self.dirty = False
                     self._broadcast_outbox(think_res.get("sent_outbox"))
                     self._schedule_delayed_bubbles(think_res.get("delayed_bubbles") or [])
@@ -517,6 +522,7 @@ class MindLoop:
                     urgent=urgent,
                     quiet_hours=self.quiet_hours,
                     min_cooldown_hours=self.proactive_cooldown_hours,
+                    max_unanswered=self.max_unanswered,
                     history_limit=self.history_limit,
                     on_outbox=self._broadcast_outbox,
                 )

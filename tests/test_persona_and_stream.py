@@ -145,6 +145,64 @@ class TestPersonaAndMindStream(unittest.TestCase):
         self.assertEqual(len(status["mind_stream"]["curiosities"]), 2)
         self.assertIn("src.interfaces.desktop", build_autostart_command(self.root))
 
+    def test_shared_notes_sandbox_preview_delete_and_energy_guard(self) -> None:
+        from src.agent.sandbox import DockerSandbox
+
+        stream_file = self.root / "mind_stream.json"
+        sb_dir = self.root / "sandbox"
+        sb = DockerSandbox(root_dir=sb_dir)
+        sb.write_file("notes/todo.md", "# 今日计划\n- 写单测\n")
+
+        app = create_app(
+            engine=self.engine,
+            llm=self.llm,
+            sandbox=sb,
+            mind_stream_path=stream_file,
+        )
+        client = TestClient(app)
+
+        # 1) 便利贴 HTTP CRUD（待办 + 常驻）
+        r_todo = client.post("/notes", json={"text": "整理 selfcheck 脚本", "kind": "todo"})
+        r_routine = client.post("/notes", json={"text": "每天逛 HN 挑 1 条聊", "kind": "routine"})
+        self.assertEqual(r_todo.status_code, 200)
+        self.assertEqual(r_routine.status_code, 200)
+        todo_id = r_todo.json()["id"]
+        routine_id = r_routine.json()["id"]
+
+        # 待办可勾选完成；常驻保持未完成
+        self.assertTrue(client.patch(f"/notes/{todo_id}", json={"done": True}).json()["done"])
+        self.assertFalse(client.patch(f"/notes/{routine_id}", json={"done": True}).json()["done"])
+        self.assertEqual(len(client.get("/status").json()["mind_stream"]["notes"]), 2)
+
+        # 删除待办后仅剩常驻
+        self.assertEqual(client.delete(f"/notes/{todo_id}").status_code, 200)
+        self.assertEqual(len(client.get("/notes").json()), 1)
+
+        # 2) 沙箱预览与删除（含空父目录清理）
+        prev = client.get("/sandbox/preview", params={"path": "notes/todo.md"})
+        self.assertEqual(prev.status_code, 200)
+        self.assertIn("今日计划", prev.json()["content"])
+        self.assertEqual(client.delete("/sandbox/file", params={"path": "notes/todo.md"}).status_code, 200)
+        self.assertEqual(client.get("/sandbox/files").json(), [])
+
+        # 3) 后台 spontaneous_think 不会扣穿 energy，且常驻便利贴会注入上下文
+        t0 = datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc)
+        self.llm.next_decision = {
+            "thought": "看看常驻提醒",
+            "emotion_deltas": {"energy": -0.3},
+            "should_send": False,
+        }
+        with Session(self.engine) as session:
+            svc = LivingAgentService(session, self.llm, mind_stream_store=MindStreamStore(stream_file))
+            before_energy = svc.amygdala.get_or_create_emotion_state().energy
+            svc.think(
+                trigger_event=IncomingEvent("web", "default", "空闲起念", kind="spontaneous_think", source="system", created_at=t0),
+                now=t0,
+            )
+            after_energy = svc.amygdala.get_or_create_emotion_state().energy
+            self.assertGreaterEqual(after_energy, before_energy)
+            self.assertIn("每天逛 HN 挑 1 条聊", self.llm.calls[-1][-1]["content"])
+
 
 if __name__ == "__main__":
     unittest.main()

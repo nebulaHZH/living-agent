@@ -24,7 +24,7 @@ from src.agent.web_tools import WebTools
 from src.domain.event import EventPriority, IncomingEvent
 from src.interfaces.autostart import get_autostart_status, set_autostart
 from src.interfaces.wecom_bridge import start_wecom_bridge, stop_wecom_bridge
-from src.services.living import LivingAgentService, _outbox_dict
+from src.services.living import LivingAgentService, _default_mind_stream_store, _outbox_dict
 from src.services.mind import MindLoop, should_wake_for_event
 from src.services.watcher import SandboxWatcher
 from src.services.worker import WorkerManager
@@ -49,6 +49,15 @@ class ContinueJobRequest(BaseModel):
 
 class PersonaRequest(BaseModel):
     content: str = Field(min_length=1)
+
+
+class NoteCreateRequest(BaseModel):
+    text: str = Field(min_length=1)
+    kind: str = "todo"
+
+
+class NotePatchRequest(BaseModel):
+    done: bool | None = None
 
 
 class AutostartRequest(BaseModel):
@@ -306,6 +315,28 @@ def create_app(
             raise HTTPException(status_code=404, detail="file_not_found")
         return FileResponse(path=str(target), filename=target.name)
 
+    @app.get("/sandbox/preview")
+    def preview_sandbox_file(path: str) -> dict[str, Any]:
+        if active_sandbox is None:
+            raise HTTPException(status_code=503, detail="sandbox_disabled")
+        try:
+            return active_sandbox.read_file(path, max_chars=20000)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.delete("/sandbox/file")
+    def delete_sandbox_file(path: str) -> dict[str, Any]:
+        if active_sandbox is None:
+            raise HTTPException(status_code=503, detail="sandbox_disabled")
+        try:
+            return active_sandbox.delete_file(path)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     @app.get("/settings")
     def get_settings() -> dict[str, Any]:
         return _settings_view()
@@ -556,6 +587,37 @@ def create_app(
             "path": str(persona_store.path),
             "content": saved,
         }
+
+    def _get_stream_store() -> MindStreamStore:
+        if mind_stream_store is not None:
+            return mind_stream_store
+        with Session(target_engine) as session:
+            return _default_mind_stream_store(session)
+
+    @app.get("/notes")
+    def list_notes() -> list[dict[str, Any]]:
+        return list(_get_stream_store().load().get("notes", []))
+
+    @app.post("/notes")
+    def create_note(body: NoteCreateRequest) -> dict[str, Any]:
+        try:
+            return _get_stream_store().add_note(body.text, kind=body.kind, author="user")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.patch("/notes/{note_id}")
+    def patch_note(note_id: str, body: NotePatchRequest | None = None) -> dict[str, Any]:
+        done = body.done if body is not None else None
+        updated = _get_stream_store().toggle_note(note_id, done=done)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="note_not_found")
+        return updated
+
+    @app.delete("/notes/{note_id}")
+    def remove_note(note_id: str) -> dict[str, Any]:
+        if not _get_stream_store().delete_note(note_id):
+            raise HTTPException(status_code=404, detail="note_not_found")
+        return {"deleted": True, "id": note_id}
 
     @app.get("/desktop/autostart")
     def read_autostart() -> dict[str, Any]:

@@ -133,6 +133,23 @@ class DockerSandbox:
             "truncated": truncated,
         }
 
+    def delete_file(self, path: str) -> dict[str, Any]:
+        """删除沙箱内指定文件，并顺手清理由此变空的子目录。"""
+        root = self.root_dir.resolve()
+        target = self._resolve(path)
+        if target == root or not target.is_file():
+            raise FileNotFoundError(f"file_not_found: {path}")
+        rel = str(target.relative_to(root))
+        target.unlink()
+        parent = target.parent
+        while parent != root and parent.is_dir():
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
+        return {"deleted": True, "path": rel}
+
     def write_file(self, path: str, content: str) -> dict[str, Any]:
         target = self._resolve(path)
         if target == self.root_dir.resolve():

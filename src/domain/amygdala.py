@@ -25,7 +25,7 @@ _EMOTION_BOUNDS: dict[str, tuple[float, float]] = {
 _DEFAULT_HALF_LIFE_HOURS: dict[str, float] = {
     "valence": 12.0,
     "arousal": 2.0,
-    "energy": 6.0,
+    "energy": 2.0,
     "irritation": 3.0,
     "focus": 1.5,
 }
@@ -132,6 +132,16 @@ class EmotionState(SQLModel, table=True):
             self.last_reason = reason
         self.updated_at = current_time.isoformat()
 
+    def rest_reset(self, now: datetime | None = None) -> None:
+        """睡眠后恢复精力与平和状态，避免精力/专注长期锁死。"""
+        current_time = _utc_now(now)
+        self.energy = 0.85
+        self.arousal = max(self.arousal, 0.45)
+        self.irritation = min(self.irritation, 0.05)
+        self.focus = 0.15
+        self.last_reason = "睡了一觉，精力恢复了不少"
+        self.updated_at = current_time.isoformat()
+
     def mood_hint(self) -> str:
         """将当前 (valence, arousal) 映射为简短的中文语气提示。"""
         high_arousal = self.arousal >= 0.6
@@ -149,7 +159,7 @@ class EmotionState(SQLModel, table=True):
         """将内部状态映射为供脑决策的行为倾向（不暴露数值给嘴）。"""
         hints: list[str] = []
         if self.energy <= 0.35 or (local_hour is not None and (2 <= local_hour < 7)):
-            hints.append("精力偏低，回复尽量一行以内，犯懒时可以少说或只回一两个字")
+            hints.append("精力偏低，有点犯困，回复偏简短轻松即可")
         elif self.energy >= 0.75 and self.valence >= 0.2:
             hints.append("精力挺足，聊到兴头上可以拆成 2~3 条短气泡连发")
         if self.irritation >= 0.55:

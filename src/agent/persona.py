@@ -6,6 +6,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 from typing import Any
+import uuid
 
 from src.domain.amygdala import _parse_iso, _utc_now
 
@@ -62,6 +63,7 @@ class MindStreamStore:
         default: dict[str, Any] = {
             "thoughts": [],
             "curiosities": [],
+            "notes": [],
             "last_interaction_at": "",
         }
         if not self.path.is_file():
@@ -93,11 +95,93 @@ class MindStreamStore:
                 if val and val not in curiosities:
                     curiosities.append(val)
 
+        raw_notes = data.get("notes")
+        notes: list[dict[str, Any]] = []
+        if isinstance(raw_notes, list):
+            for item in raw_notes:
+                if isinstance(item, dict) and str(item.get("text") or "").strip():
+                    notes.append(
+                        {
+                            "id": str(item.get("id") or uuid.uuid4().hex[:8]),
+                            "text": str(item.get("text") or "").strip()[:240],
+                            "kind": "routine" if item.get("kind") == "routine" else "todo",
+                            "done": False if item.get("kind") == "routine" else bool(item.get("done", False)),
+                            "author": "agent" if item.get("author") == "agent" else "user",
+                            "created_at": str(item.get("created_at") or ""),
+                            "done_at": "" if item.get("kind") == "routine" else str(item.get("done_at") or ""),
+                        }
+                    )
+
         return {
             "thoughts": thoughts[-self.max_thoughts :],
             "curiosities": curiosities[: self.max_curiosities],
+            "notes": notes[-50:],
             "last_interaction_at": str(data.get("last_interaction_at") or "").strip(),
         }
+
+    def _write_state(self, state: dict[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def add_note(
+        self,
+        text: str,
+        *,
+        kind: str = "todo",
+        author: str = "user",
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        cleaned = str(text or "").strip()
+        if not cleaned:
+            raise ValueError("empty_note")
+        state = self.load()
+        note_kind = "routine" if str(kind or "").strip().lower() == "routine" else "todo"
+        note = {
+            "id": uuid.uuid4().hex[:8],
+            "text": cleaned[:240],
+            "kind": note_kind,
+            "done": False,
+            "author": "agent" if author == "agent" else "user",
+            "created_at": _utc_now(now).isoformat(),
+            "done_at": "",
+        }
+        state["notes"] = [*state["notes"], note][-50:]
+        self._write_state(state)
+        return note
+
+    def toggle_note(
+        self,
+        note_id: str,
+        *,
+        done: bool | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        target_id = str(note_id or "").strip()
+        if not target_id:
+            return None
+        state = self.load()
+        for note in state["notes"]:
+            if note["id"] == target_id:
+                if note.get("kind") == "routine":
+                    return note
+                next_done = (not bool(note["done"])) if done is None else bool(done)
+                note["done"] = next_done
+                note["done_at"] = _utc_now(now).isoformat() if next_done else ""
+                self._write_state(state)
+                return note
+        return None
+
+    def delete_note(self, note_id: str) -> bool:
+        target_id = str(note_id or "").strip()
+        if not target_id:
+            return False
+        state = self.load()
+        before = len(state["notes"])
+        state["notes"] = [n for n in state["notes"] if n["id"] != target_id]
+        if len(state["notes"]) == before:
+            return False
+        self._write_state(state)
+        return True
 
     def record(
         self,
@@ -130,8 +214,7 @@ class MindStreamStore:
         if is_user_interaction:
             state["last_interaction_at"] = now_iso
 
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        self._write_state(state)
         return state
 
     def format_elapsed_since_interaction(self, now: datetime | None = None) -> str:
