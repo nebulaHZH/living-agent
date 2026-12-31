@@ -116,7 +116,7 @@ class MindLoop:
         self._bubble_tasks: set[asyncio.Task[None]] = set()
         self._retry_handles: set[asyncio.TimerHandle] = set()
         self._stop = False
-        self._activity: dict[str, Any] = {"state": "idle", "detail": "", "channel": "", "session_id": ""}
+        self._activity: dict[str, Any] = {"state": "idle", "detail": "", "channel": "", "session_id": "", "steps": []}
 
     def set_active_target(self, channel: str | None, session_id: str | None) -> None:
         """记录最近活跃的用户会话，禁止内部/子 Agent 渠道覆盖。"""
@@ -171,14 +171,74 @@ class MindLoop:
         detail: str = "",
         channel: str = "",
         session_id: str = "",
+        steps: list[dict[str, str]] | None = None,
     ) -> None:
         self._activity = {
             "state": state,
             "detail": detail,
             "channel": channel,
             "session_id": session_id,
+            "steps": list(steps) if steps is not None else [],
         }
         self._broadcast_payload({"type": "mind_status", **self._activity}, is_status=True)
+
+    @staticmethod
+    def _format_step_label(step: dict[str, Any]) -> tuple[str, str]:
+        kind = str(step.get("kind") or "thought")
+        if kind == "tool":
+            name = str(step.get("name") or "")
+            raw_args = step.get("args")
+            args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
+            labels = {
+                "recall_memories": "翻查海马体回忆",
+                "save_memory": "记录长期记忆",
+                "emphasize_memory": "强化重要记忆",
+                "manage_notes": "更新便利贴",
+                "send_message": "发送消息",
+                "read_project_file": "阅读项目源码",
+                "list_project_files": "浏览项目目录",
+                "project_git_status": "查看 Git 状态",
+                "dispatch_worker": "派发编码任务",
+                "continue_worker_job": "继续推进任务",
+                "inspect_worker_diff": "审阅代码 Diff",
+                "list_worker_jobs": "查看任务列表",
+                "sandbox_exec": "在沙箱运行命令",
+                "sandbox_read_file": "读取沙箱文件",
+                "sandbox_write_file": "写入沙箱文件",
+                "sandbox_list_files": "浏览沙箱目录",
+                "web_search": "搜索网页",
+                "hn_search": "逛 Hacker News",
+                "fetch_webpage": "阅读网页",
+                "fetch_rss": "拉取 RSS",
+            }
+            label = labels.get(name, f"调用 {name}")
+            hint = ""
+            for key in ("path", "query", "title", "url", "command", "action", "topic", "text"):
+                val = args.get(key)
+                if isinstance(val, str) and val.strip():
+                    hint = val.strip().splitlines()[0][:60]
+                    break
+            text = f"{label}：{hint}" if hint else label
+            return "tool", text
+        if kind == "speaking":
+            return "speaking", str(step.get("text") or "正在组织回复…")
+        return "thought", str(step.get("text") or "").strip()[:240]
+
+    def _on_think_step(self, step: dict[str, Any]) -> None:
+        kind, text = self._format_step_label(step)
+        if not text:
+            return
+        steps = list(self._activity.get("steps") or [])
+        steps.append({"kind": kind, "text": text})
+        steps = steps[-12:]
+        detail = text if kind in {"tool", "speaking"} else str(self._activity.get("detail") or "正在思考…")
+        self._set_activity(
+            "thinking",
+            detail=detail[:80],
+            channel=str(self._activity.get("channel") or ""),
+            session_id=str(self._activity.get("session_id") or ""),
+            steps=steps,
+        )
 
     def broadcast_status(self, payload: dict[str, Any]) -> None:
         """向订阅了状态流的 WebSocket 客户端广播实时事件（如子 Agent 工具轨迹）。"""
@@ -545,6 +605,7 @@ class MindLoop:
                         quiet_hours=self.quiet_hours,
                         history_limit=self.history_limit,
                         on_outbox=self._broadcast_outbox,
+                        on_step=self._on_think_step,
                     )
                     cons_res = service.consolidate_memories(now=current_time)
                     emotion = service.amygdala.get_or_create_emotion_state()
@@ -564,6 +625,7 @@ class MindLoop:
                     max_unanswered=self.max_unanswered,
                     history_limit=self.history_limit,
                     on_outbox=self._broadcast_outbox,
+                    on_step=self._on_think_step,
                 )
             finally:
                 self._set_activity("idle")

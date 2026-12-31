@@ -441,12 +441,60 @@
   }
   .thinking-bubble {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 10px;
     padding: 8px 4px;
     color: var(--muted);
     font-size: 13px;
   }
+  .thinking-card {
+    flex: 1;
+    min-width: 0;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 9px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .thinking-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .thinking-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    border-top: 1px solid var(--border);
+    padding-top: 7px;
+    max-height: 180px;
+    overflow-y: auto;
+  }
+  .thinking-step {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--muted);
+    word-break: break-word;
+  }
+  .thinking-step-tag {
+    font-size: 10.5px;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: var(--surface-soft);
+    color: var(--muted);
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+  .thinking-step.tool .thinking-step-tag { background: var(--amber-bg); color: var(--amber-ink); }
+  .thinking-step.thought .thinking-step-tag { background: var(--sage-bg); color: var(--sage); }
   .thinking-dots { display: inline-flex; gap: 4px; align-items: center; }
   .thinking-dots span {
     width: 6px;

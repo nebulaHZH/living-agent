@@ -411,6 +411,7 @@ class LivingAgentService:
         urgent: bool = False,
         history_limit: int = 12,
         on_outbox: Callable[[dict[str, Any]], None] | None = None,
+        on_step: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """单一意识流思考循环：可整理海马体、调用外部工具并经两级门控发往 Outbox。"""
         current_time = _utc_now(now)
@@ -624,13 +625,15 @@ class LivingAgentService:
             except Exception as exc:
                 return {"error": str(exc)}
 
-        decision = self.llm.think(
-            messages,
-            tools=tools,
-            tool_dispatcher=_dispatch,
-            max_steps=max_steps,
-            temperature=emotion.suggested_temperature(),
-        )
+        think_kwargs: dict[str, Any] = {
+            "tools": tools,
+            "tool_dispatcher": _dispatch,
+            "max_steps": max_steps,
+            "temperature": emotion.suggested_temperature(),
+        }
+        if on_step is not None and isinstance(self.llm, object) and "on_step" in getattr(self.llm.think, "__code__", type("_", (), {"co_varnames": ()})()).co_varnames:
+            think_kwargs["on_step"] = on_step
+        decision = self.llm.think(messages, **think_kwargs)
 
         deltas = decision.get("emotion_deltas")
         if isinstance(deltas, dict) and deltas:
@@ -660,6 +663,8 @@ class LivingAgentService:
         # 脑/嘴拆分：脑未直接提供 reply_message 时，由嘴（纯文本、无 JSON、无工具、无数值）生成口语台词
         speak_fn = getattr(self.llm, "speak", None)
         if should_send and not reply_message and callable(speak_fn):
+            if on_step is not None:
+                on_step({"kind": "speaking", "text": "正在组织回复…"})
             reply_message = self._speak_reply(
                 speak_fn=speak_fn,
                 persona_text=persona_text,

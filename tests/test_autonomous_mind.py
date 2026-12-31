@@ -633,6 +633,30 @@ class TestAutonomousMind(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_live_thinking_steps_broadcast_in_mind_status(self) -> None:
+        class StepLLM(FakeMindLLM):
+            def think(self, messages, tools=None, tool_dispatcher=None, *, max_steps=5, temperature=None, on_step=None):
+                if on_step is not None:
+                    on_step({"kind": "tool", "name": "read_project_file", "args": {"path": "src/interfaces/api.py"}})
+                    on_step({"kind": "thought", "text": "找到入口了，准备回复"})
+                return {"thought": "找到入口了", "should_send": True, "reply_message": "看完了"}
+
+        async def _run() -> None:
+            loop = MindLoop(self.engine, lambda: StepLLM(), debounce_seconds=0.0)
+            q = loop.subscribe_outbox(include_status=True)
+            await loop.run_serial(IncomingEvent("web", "live1", "帮我看看 api.py"))
+            await asyncio.sleep(0)
+            statuses: list[dict[str, Any]] = []
+            while not q.empty():
+                item = q.get_nowait()
+                if item.get("type") == "mind_status":
+                    statuses.append(item)
+            step_texts = [s["text"] for st in statuses for s in st.get("steps", [])]
+            self.assertTrue(any("阅读项目源码：src/interfaces/api.py" in t for t in step_texts))
+            self.assertTrue(any("找到入口了，准备回复" in t for t in step_texts))
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

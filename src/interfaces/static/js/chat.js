@@ -15,14 +15,50 @@ function renderThinkingIndicator() {
   const wrap = document.createElement("div");
   wrap.className = "thinking-bubble";
   wrap.id = "thinkingBubble";
-  wrap.innerHTML = `<div class="agent-avatar"><span class="agent-avatar-dot"></span></div><span>${mindActivity.detail || "正在思考…"}</span><span class="thinking-dots"><span></span><span></span><span></span></span>`;
+
+  const avatar = document.createElement("div");
+  avatar.className = "agent-avatar";
+  avatar.innerHTML = "<span class=\"agent-avatar-dot\"></span>";
+
+  const card = document.createElement("div");
+  card.className = "thinking-card";
+  const head = document.createElement("div");
+  head.className = "thinking-head";
+  const title = document.createElement("span");
+  title.textContent = mindActivity.detail || "正在思考…";
+  const dots = document.createElement("span");
+  dots.className = "thinking-dots";
+  dots.innerHTML = "<span></span><span></span><span></span>";
+  head.append(title, dots);
+  card.appendChild(head);
+
+  const steps = Array.isArray(mindActivity.steps) ? mindActivity.steps : [];
+  if (steps.length) {
+    const stepBox = document.createElement("div");
+    stepBox.className = "thinking-steps";
+    for (const s of steps) {
+      const row = document.createElement("div");
+      row.className = `thinking-step ${s.kind || "thought"}`;
+      const tag = document.createElement("span");
+      tag.className = "thinking-step-tag";
+      tag.textContent = s.kind === "tool" ? "行动" : (s.kind === "speaking" ? "回复" : "思考");
+      const txt = document.createElement("span");
+      txt.textContent = s.text || "";
+      row.append(tag, txt);
+      stepBox.appendChild(row);
+    }
+    card.appendChild(stepBox);
+    stepBox.scrollTop = stepBox.scrollHeight;
+  }
+
+  wrap.append(avatar, card);
   list.appendChild(wrap);
   const stream = $("stream");
   stream.scrollTop = stream.scrollHeight;
 }
 
 function applyMindActivity(act) {
-  mindActivity = act || { state: "idle", detail: "", channel: "", session_id: "" };
+  mindActivity = act || { state: "idle", detail: "", channel: "", session_id: "", steps: [] };
   const pill = $("mindStatePill");
   if (pill) {
     if (mindActivity.state === "thinking") {

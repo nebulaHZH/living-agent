@@ -446,12 +446,13 @@ class OpenAILLMClient:
         *,
         max_steps: int = 5,
         temperature: float | None = None,
+        on_step: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         convo = list(messages)
         base_len = len(convo)
         tool_schemas = [t.to_openai_schema() for t in tools] if tools else None
 
-        for _ in range(max(1, max_steps)):
+        for step_idx in range(max(1, max_steps)):
             kwargs: dict[str, Any] = {"model": self.brain_model, "messages": convo}
             if tool_schemas:
                 kwargs["tools"] = tool_schemas
@@ -460,13 +461,24 @@ class OpenAILLMClient:
             resp = self._client.chat.completions.create(**kwargs)
             msg = resp.choices[0].message
             self._record_usage(resp, fallback_chars=_estimate_messages_chars(convo) + len(msg.content or ""))
+            reasoning = str(getattr(msg, "reasoning_content", None) or "").strip()
             tool_calls = getattr(msg, "tool_calls", None) or []
+            if on_step is not None:
+                if reasoning:
+                    on_step({"kind": "thought", "step": step_idx + 1, "text": reasoning[:300]})
+                elif tool_calls and (msg.content or "").strip():
+                    on_step({"kind": "thought", "step": step_idx + 1, "text": str(msg.content).strip()[:300]})
             if not tool_calls or tool_dispatcher is None:
-                return _parse_decision(msg.content or "")
+                parsed = _parse_decision(msg.content or "")
+                if on_step is not None and str(parsed.get("thought") or "").strip():
+                    on_step({"kind": "thought", "step": step_idx + 1, "text": str(parsed["thought"]).strip()[:300]})
+                return parsed
 
             convo.append(msg.model_dump(exclude_none=True))
             for tc in tool_calls:
                 args = _parse_json_object(tc.function.arguments or "{}")
+                if on_step is not None:
+                    on_step({"kind": "tool", "step": step_idx + 1, "name": tc.function.name, "args": args})
                 result = tool_dispatcher(tc.function.name, args)
                 convo.append(
                     {
