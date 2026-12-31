@@ -69,6 +69,10 @@ class NotePatchRequest(BaseModel):
     done: bool | None = None
 
 
+class FeedRequest(BaseModel):
+    tokens: int = Field(default=200_000, ge=10_000, le=10_000_000)
+
+
 class AutostartRequest(BaseModel):
     enabled: bool
 
@@ -87,6 +91,8 @@ class SettingsRequest(BaseModel):
     clear_api_key: bool = False
     clear_embedding_api_key: bool = False
     clear_wecom_bot_secret: bool = False
+    daily_token_budget: int | None = None
+    hungry_threshold_pct: int | None = None
 
 
 class InboxRequest(BaseModel):
@@ -180,6 +186,7 @@ def create_app(
     mind = MindLoop(
         target_engine,
         _get_llm,
+        quiet_hours=(0, 0),
         external_tools=tools,
         persona_store=persona_store,
         mind_stream_store=mind_stream_store,
@@ -214,7 +221,13 @@ def create_app(
 
     def _settings_view() -> dict[str, Any]:
         task = wecom_task[0]
-        return {**config_store.public_view(), "wecom_running": task is not None and not task.done()}
+        meta = _get_stream_store().get_metabolism()
+        return {
+            **config_store.public_view(),
+            "wecom_running": task is not None and not task.done(),
+            "daily_token_budget": meta["daily_budget"],
+            "hungry_threshold_pct": meta["hungry_threshold_pct"],
+        }
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -377,6 +390,11 @@ def create_app(
         creds_changed = any(before[k] != after[k] for k in ("wecom_bot_id", "wecom_bot_secret"))
         if wecom_managed and creds_changed:
             await _restart_wecom()
+        if body.daily_token_budget is not None or body.hungry_threshold_pct is not None:
+            _get_stream_store().update_metabolism_config(
+                daily_budget=body.daily_token_budget,
+                hungry_threshold_pct=body.hungry_threshold_pct,
+            )
         return _settings_view()
 
     @app.post("/consolidate")
@@ -553,11 +571,13 @@ def create_app(
     @app.post("/jobs/{job_id}/merge")
     async def merge_job(job_id: int) -> dict[str, Any]:
         try:
-            return await workers.merge_job(job_id)
+            merged = await workers.merge_job(job_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        _get_stream_store().feed_tokens(150_000)
+        return merged
 
     @app.post("/jobs/{job_id}/discard")
     async def discard_job(job_id: int) -> dict[str, Any]:
@@ -617,11 +637,20 @@ def create_app(
 
     @app.patch("/notes/{note_id}")
     def patch_note(note_id: str, body: NotePatchRequest | None = None) -> dict[str, Any]:
+        store = _get_stream_store()
+        was_done = any(n.get("id") == note_id and n.get("done") for n in store.load().get("notes", []))
         done = body.done if body is not None else None
-        updated = _get_stream_store().toggle_note(note_id, done=done)
+        updated = store.toggle_note(note_id, done=done)
         if updated is None:
             raise HTTPException(status_code=404, detail="note_not_found")
+        if updated.get("done") and not was_done and updated.get("kind") != "routine":
+            store.feed_tokens(50_000)
         return updated
+
+    @app.post("/metabolism/feed")
+    def feed_metabolism(body: FeedRequest | None = None) -> dict[str, Any]:
+        tokens = body.tokens if body is not None else 200_000
+        return _get_stream_store().feed_tokens(tokens)
 
     @app.delete("/notes/{note_id}")
     def remove_note(note_id: str) -> dict[str, Any]:

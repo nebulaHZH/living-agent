@@ -203,6 +203,47 @@ class TestPersonaAndMindStream(unittest.TestCase):
             self.assertGreaterEqual(after_energy, before_energy)
             self.assertIn("每天逛 HN 挑 1 条聊", self.llm.calls[-1][-1]["content"])
 
+    def test_token_metabolism_feed_rewards_config_and_hungry_notice(self) -> None:
+        from src.services.mind import MindLoop
+
+        stream_file = self.root / "mind_stream.json"
+        app = create_app(engine=self.engine, llm=self.llm, mind_stream_path=stream_file)
+        client = TestClient(app)
+
+        # 1) 在 /settings 里配置每日预算与喊饿阈值
+        saved = client.post(
+            "/settings",
+            json={"daily_token_budget": 100_000, "hungry_threshold_pct": 25},
+        ).json()
+        self.assertEqual(saved["daily_token_budget"], 100_000)
+        self.assertEqual(saved["hungry_threshold_pct"], 25)
+
+        # 2) 完成一条待办自动奖励 +50K 口粮；手动投喂再加 +200K
+        note = client.post("/notes", json={"text": "修 bug", "kind": "todo"}).json()
+        client.patch(f"/notes/{note['id']}", json={"done": True})
+        status1 = client.get("/status").json()
+        self.assertEqual(status1["metabolism"]["bonus_tokens"], 50_000)
+
+        fed = client.post("/metabolism/feed", json={"tokens": 200_000}).json()
+        self.assertEqual(fed["total_budget"], 350_000)
+
+        # 3) 消耗超过阈值时入队一次「饿了」通知且不中断活动
+        store = MindStreamStore(stream_file)
+        store.consume_tokens(300_000)  # 剩 50K / 350K = 14.3% <= 25% (hungry)
+
+        class UsageLLM(type(self.llm)):  # type: ignore[misc]
+            def pop_token_usage(self) -> int:
+                return 1_000
+
+        usage_llm = UsageLLM()
+        loop = MindLoop(self.engine, lambda: usage_llm, mind_stream_store=store, quiet_hours=(0, 0))
+        res = loop.process_one(IncomingEvent("web", "default", "聊聊"))
+        self.assertEqual(res["metabolism"]["status"], "hungry")
+        assert loop._queue is not None
+        self.assertFalse(loop._queue.empty())
+        _, _, queued = loop._queue.get_nowait()
+        self.assertTrue(queued.metadata.get("hungry_notify"))
+
 
 if __name__ == "__main__":
     unittest.main()

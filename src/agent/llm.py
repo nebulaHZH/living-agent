@@ -308,6 +308,7 @@ class OpenAILLMClient:
         )
         self.max_context_chars = max(4000, int(max_context_chars))
         self.keep_recent_tool_turns = max(1, int(keep_recent_tool_turns))
+        self._pending_usage_tokens = 0
         self._client = _make_openai_client(key, url)
         emb_key = (
             embedding_api_key if embedding_api_key is not None else os.getenv("OPENAI_EMBEDDING_API_KEY", "")
@@ -318,6 +319,18 @@ class OpenAILLMClient:
         self._embedding_client = (
             self._client if (emb_key, emb_url) == (key, url) else _make_openai_client(emb_key, emb_url)
         )
+
+    def _record_usage(self, resp: Any, fallback_chars: int = 0) -> None:
+        usage = getattr(resp, "usage", None)
+        total = int(getattr(usage, "total_tokens", 0) or 0) if usage is not None else 0
+        if total <= 0 and fallback_chars > 0:
+            total = max(1, fallback_chars // 3)
+        self._pending_usage_tokens = int(getattr(self, "_pending_usage_tokens", 0)) + total
+
+    def pop_token_usage(self) -> int:
+        used = int(getattr(self, "_pending_usage_tokens", 0))
+        self._pending_usage_tokens = 0
+        return used
 
     def embed(self, text: str) -> list[float]:
         resp = self._embedding_client.embeddings.create(model=self.embedding_model, input=text)
@@ -365,6 +378,7 @@ class OpenAILLMClient:
                 temperature=0.2,
             )
             summary = (resp.choices[0].message.content or "").strip()
+            self._record_usage(resp, fallback_chars=len(transcript) + len(summary))
         except Exception:
             logger.warning("In-turn tool context compression failed; falling back to truncation", exc_info=True)
             summary = ""
@@ -405,6 +419,7 @@ class OpenAILLMClient:
             temperature=0.2,
         )
         raw = (resp.choices[0].message.content or "").strip()
+        self._record_usage(resp, fallback_chars=len(transcript) + len(raw))
         parsed = _parse_json_object(raw)
         if parsed and str(parsed.get("summary") or "").strip():
             return parsed
@@ -437,6 +452,7 @@ class OpenAILLMClient:
                 kwargs["temperature"] = temperature
             resp = self._client.chat.completions.create(**kwargs)
             msg = resp.choices[0].message
+            self._record_usage(resp, fallback_chars=_estimate_messages_chars(convo) + len(msg.content or ""))
             tool_calls = getattr(msg, "tool_calls", None) or []
             if not tool_calls or tool_dispatcher is None:
                 return _parse_decision(msg.content or "")
@@ -468,7 +484,9 @@ class OpenAILLMClient:
         if temperature is not None:
             final_kwargs["temperature"] = temperature
         final_resp = self._client.chat.completions.create(**final_kwargs)
-        return _parse_decision(final_resp.choices[0].message.content or "")
+        final_text = final_resp.choices[0].message.content or ""
+        self._record_usage(final_resp, fallback_chars=_estimate_messages_chars(convo) + len(final_text))
+        return _parse_decision(final_text)
 
     def speak(
         self,
@@ -494,7 +512,9 @@ class OpenAILLMClient:
             kwargs.pop("presence_penalty", None)
             kwargs.pop("frequency_penalty", None)
             resp = self._client.chat.completions.create(**kwargs)
-        return (resp.choices[0].message.content or "").strip()
+        out_text = (resp.choices[0].message.content or "").strip()
+        self._record_usage(resp, fallback_chars=_estimate_messages_chars(list(messages)) + len(out_text))
+        return out_text
 
     def compress(self, topic: str, summary: str, target_max_chars: int) -> str:
         resp = self._client.chat.completions.create(
@@ -510,4 +530,6 @@ class OpenAILLMClient:
                 {"role": "user", "content": f"主题：{topic}\n原文：{summary}"},
             ],
         )
-        return (resp.choices[0].message.content or "").strip()
+        out_text = (resp.choices[0].message.content or "").strip()
+        self._record_usage(resp, fallback_chars=len(topic) + len(summary) + len(out_text))
+        return out_text

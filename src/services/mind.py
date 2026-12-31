@@ -510,7 +510,7 @@ class MindLoop:
                     cons_res = service.consolidate_memories(now=current_time)
                     emotion = service.amygdala.get_or_create_emotion_state()
                     emotion.rest_reset(now=current_time)
-                    service.amygdala.save_emotion_state(emotion)
+                    service.amygdala.save_emotion_state(emotion, source="sleep")
                     self.dirty = False
                     self._broadcast_outbox(think_res.get("sent_outbox"))
                     self._schedule_delayed_bubbles(think_res.get("delayed_bubbles") or [])
@@ -549,9 +549,54 @@ class MindLoop:
             next_mins = result.get("next_check_minutes")
             if isinstance(next_mins, (int, float)) and next_mins > 0:
                 self.next_check_at = current_time + timedelta(minutes=float(next_mins))
+            self._maybe_schedule_hungry_notice(result.get("metabolism"), event, current_time, service.mind_stream)
             self._broadcast_outbox(result.get("sent_outbox"))
             self._schedule_delayed_bubbles(result.get("delayed_bubbles") or [])
             return result
+
+    def _maybe_schedule_hungry_notice(
+        self,
+        meta: Any,
+        event: IncomingEvent,
+        now: datetime,
+        stream_store: MindStreamStore,
+    ) -> None:
+        """额度跌破阈值时不停机，主动入队一条「饿了」提醒通知用户（每档最多提醒一次，投喂后重置）。"""
+        if not isinstance(meta, dict) or event.metadata.get("hungry_notify"):
+            return
+        status = str(meta.get("status") or "normal")
+        notified = int(meta.get("hungry_notified_stage") or 0)
+        target_stage = 2 if status == "starving" else (1 if status == "hungry" else 0)
+        if target_stage <= notified:
+            return
+        stream_store.mark_hungry_notified(target_stage, now=now)
+        pct = round(float(meta.get("energy_ratio") or 0.0) * 100)
+        msg = (
+            f"今天口粮几乎见底了（只剩 {pct}%，已用 {meta.get('used_tokens', 0):,} / {meta.get('total_budget', 0):,} tokens），"
+            "自然地跟对方撒娇喊一声饿瘪了、求投喂加餐。"
+            if target_stage == 2
+            else f"今天口粮快不够了（还剩 {pct}%，已用 {meta.get('used_tokens', 0):,} / {meta.get('total_budget', 0):,} tokens），"
+            "自然地跟对方说一声有点饿了，问问能不能给加点餐。"
+        )
+        target_ch, target_sid = self.last_active_target
+        ev = IncomingEvent(
+            channel=target_ch,
+            session_id=target_sid,
+            content=msg,
+            kind="internal_think",
+            source="system",
+            priority=EventPriority.IDLE,
+            metadata={"urgent": True, "hungry_notify": True},
+            created_at=now,
+        )
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(self._enqueue, ev)
+                return
+            except RuntimeError:
+                pass
+        self._enqueue(ev)
 
     async def run_serial(self, event: IncomingEvent, now: datetime | None = None) -> dict[str, Any]:
         """在意识流锁保护下执行单条事件，供同步 HTTP 入口复用。"""

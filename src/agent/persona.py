@@ -12,6 +12,8 @@ from src.domain.amygdala import _parse_iso, _utc_now
 
 DEFAULT_PERSONA_PATH = Path(__file__).resolve().parents[2] / "data" / "persona.md"
 DEFAULT_MIND_STREAM_PATH = Path(__file__).resolve().parents[2] / "data" / "mind_stream.json"
+DEFAULT_DAILY_TOKEN_BUDGET = 500_000
+DEFAULT_HUNGRY_THRESHOLD_PCT = 20
 
 FALLBACK_PERSONA = (
     "你是一个独立存在的个体，有自己的记忆、情绪、好奇心和判断，与对方平等交流。"
@@ -64,6 +66,7 @@ class MindStreamStore:
             "thoughts": [],
             "curiosities": [],
             "notes": [],
+            "metabolism": self._default_metabolism(),
             "last_interaction_at": "",
         }
         if not self.path.is_file():
@@ -112,12 +115,140 @@ class MindStreamStore:
                         }
                     )
 
+        raw_meta = data.get("metabolism")
+        metabolism = self._normalize_metabolism(raw_meta if isinstance(raw_meta, dict) else None)
+
         return {
             "thoughts": thoughts[-self.max_thoughts :],
             "curiosities": curiosities[: self.max_curiosities],
             "notes": notes[-50:],
+            "metabolism": metabolism,
             "last_interaction_at": str(data.get("last_interaction_at") or "").strip(),
         }
+
+    @staticmethod
+    def _today_str(now: datetime | None = None) -> str:
+        dt = now if (now is not None and now.tzinfo is not None) else datetime.now().astimezone()
+        return dt.date().isoformat()
+
+    def _default_metabolism(self, now: datetime | None = None) -> dict[str, Any]:
+        return {
+            "date": self._today_str(now),
+            "daily_budget": DEFAULT_DAILY_TOKEN_BUDGET,
+            "hungry_threshold_pct": DEFAULT_HUNGRY_THRESHOLD_PCT,
+            "used_tokens": 0,
+            "bonus_tokens": 0,
+            "hungry_notified_stage": 0,
+            "last_hungry_notified_at": "",
+        }
+
+    def _normalize_metabolism(self, raw: dict[str, Any] | None, now: datetime | None = None) -> dict[str, Any]:
+        base = self._default_metabolism(now)
+        if not raw:
+            return base
+        daily = max(10_000, int(raw.get("daily_budget") or DEFAULT_DAILY_TOKEN_BUDGET))
+        thresh = max(1, min(80, int(raw.get("hungry_threshold_pct") or DEFAULT_HUNGRY_THRESHOLD_PCT)))
+        today = self._today_str(now)
+        if str(raw.get("date") or "") != today:
+            return {
+                **base,
+                "date": today,
+                "daily_budget": daily,
+                "hungry_threshold_pct": thresh,
+            }
+        return {
+            "date": today,
+            "daily_budget": daily,
+            "hungry_threshold_pct": thresh,
+            "used_tokens": max(0, int(raw.get("used_tokens") or 0)),
+            "bonus_tokens": max(0, int(raw.get("bonus_tokens") or 0)),
+            "hungry_notified_stage": max(0, int(raw.get("hungry_notified_stage") or 0)),
+            "last_hungry_notified_at": str(raw.get("last_hungry_notified_at") or ""),
+        }
+
+    @staticmethod
+    def _metabolism_view(meta: dict[str, Any]) -> dict[str, Any]:
+        total = max(1, int(meta["daily_budget"]) + int(meta["bonus_tokens"]))
+        used = max(0, int(meta["used_tokens"]))
+        remaining = max(0, total - used)
+        ratio = round(max(0.0, min(1.0, remaining / total)), 4)
+        pct = ratio * 100.0
+        thresh = int(meta["hungry_threshold_pct"])
+        if pct <= 5.0:
+            status = "starving"
+        elif pct <= thresh:
+            status = "hungry"
+        else:
+            status = "normal"
+        return {
+            **meta,
+            "total_budget": total,
+            "remaining_tokens": remaining,
+            "energy_ratio": ratio,
+            "status": status,
+        }
+
+    def get_metabolism(self, now: datetime | None = None) -> dict[str, Any]:
+        state = self.load()
+        meta = self._normalize_metabolism(state.get("metabolism"), now=now)
+        if meta != state.get("metabolism"):
+            state["metabolism"] = meta
+            self._write_state(state)
+        return self._metabolism_view(meta)
+
+    def consume_tokens(self, tokens: int, now: datetime | None = None) -> dict[str, Any]:
+        amount = max(0, int(tokens))
+        state = self.load()
+        meta = self._normalize_metabolism(state.get("metabolism"), now=now)
+        if amount > 0:
+            meta["used_tokens"] = int(meta["used_tokens"]) + amount
+            state["metabolism"] = meta
+            self._write_state(state)
+        return self._metabolism_view(meta)
+
+    def feed_tokens(self, tokens: int, *, now: datetime | None = None) -> dict[str, Any]:
+        amount = max(0, int(tokens))
+        state = self.load()
+        meta = self._normalize_metabolism(state.get("metabolism"), now=now)
+        if amount > 0:
+            meta["bonus_tokens"] = int(meta["bonus_tokens"]) + amount
+            view = self._metabolism_view(meta)
+            if view["status"] == "normal":
+                meta["hungry_notified_stage"] = 0
+            elif view["status"] == "hungry" and int(meta["hungry_notified_stage"]) >= 2:
+                meta["hungry_notified_stage"] = 1
+            state["metabolism"] = meta
+            self._write_state(state)
+        return self._metabolism_view(meta)
+
+    def update_metabolism_config(
+        self,
+        *,
+        daily_budget: int | None = None,
+        hungry_threshold_pct: int | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        state = self.load()
+        meta = self._normalize_metabolism(state.get("metabolism"), now=now)
+        if daily_budget is not None:
+            meta["daily_budget"] = max(10_000, int(daily_budget))
+        if hungry_threshold_pct is not None:
+            meta["hungry_threshold_pct"] = max(1, min(80, int(hungry_threshold_pct)))
+        view = self._metabolism_view(meta)
+        if view["status"] == "normal":
+            meta["hungry_notified_stage"] = 0
+        state["metabolism"] = meta
+        self._write_state(state)
+        return self._metabolism_view(meta)
+
+    def mark_hungry_notified(self, stage: int, now: datetime | None = None) -> dict[str, Any]:
+        state = self.load()
+        meta = self._normalize_metabolism(state.get("metabolism"), now=now)
+        meta["hungry_notified_stage"] = max(int(meta["hungry_notified_stage"]), int(stage))
+        meta["last_hungry_notified_at"] = _utc_now(now).isoformat()
+        state["metabolism"] = meta
+        self._write_state(state)
+        return self._metabolism_view(meta)
 
     def _write_state(self, state: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

@@ -161,10 +161,17 @@
           </div>
         </div>
         <div>
-          <div class="gauge-label"><span>精力 Energy</span><span class="tabular" id="energyVal">0.70</span></div>
-          <div class="gauge-track">
-            <div class="gauge-fill" id="energyBar" style="width:70%;"></div>
+          <div class="gauge-label">
+            <span>能量 · 口粮</span>
+            <span class="energy-meta-right">
+              <span class="tabular" id="energyVal">100%</span>
+              <button class="feed-btn" id="btnFeedTokens" type="button" title="给氢仔加餐 +200K tokens">+投喂</button>
+            </span>
           </div>
+          <div class="gauge-track">
+            <div class="gauge-fill" id="energyBar" style="width:100%;"></div>
+          </div>
+          <div class="energy-sub tabular" id="energyTokensText">今日已用 0 / 500K tokens</div>
         </div>
         <div class="btn-grid">
           <button class="sec-btn" id="btnThink">触发内省</button>
@@ -340,6 +347,23 @@
         <div class="modal-field">
           <label for="cfgEmbedBaseUrl">向量 Base URL（可选，留空复用对话 Base URL）</label>
           <input class="field" id="cfgEmbedBaseUrl" type="text" placeholder="留空复用对话 Base URL，或填硅基流动/百炼/Ollama 地址" />
+        </div>
+      </div>
+
+      <div class="settings-group">
+        <div class="settings-group-head">
+          <span class="settings-group-title">数字代谢（Token 精力预算）</span>
+        </div>
+        <div class="modal-hint">精力由今日剩余 Token 预算比例决定，0 点自动刷新；低于阈值会主动喊饿（不中断活动）。</div>
+        <div class="modal-grid-2">
+          <div class="modal-field">
+            <label for="cfgDailyTokenBudget">每日 Token 预算</label>
+            <input class="field" id="cfgDailyTokenBudget" type="number" min="10000" step="50000" placeholder="500000" />
+          </div>
+          <div class="modal-field">
+            <label for="cfgHungryThresholdPct">喊饿提醒阈值（%）</label>
+            <input class="field" id="cfgHungryThresholdPct" type="number" min="1" max="80" step="5" placeholder="20" />
+          </div>
         </div>
       </div>
     </div>

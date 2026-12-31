@@ -1,22 +1,38 @@
 /* 右侧检查器：情绪体征、共享便利贴、海马体记忆、沙箱文件树与预览 */
 
+function formatTokens(n) {
+  const num = Number(n || 0);
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
+  if (num >= 1_000) return `${Math.round(num / 1_000)}K`;
+  return String(num);
+}
+
 async function loadStatus() {
   const data = await api("/status");
   if (data.activity) applyMindActivity(data.activity);
   const e = data.emotion;
+  const meta = data.metabolism || {};
   const val = Number(e.valence || 0);
   const aro = Number(e.arousal || 0);
-  const eng = Number(e.energy ?? 0.7);
+  const eng = Number(meta.energy_ratio ?? e.energy ?? 1.0);
+  const engPct = Math.round(Math.max(0, Math.min(1, eng)) * 100);
   const signedVal = `${val >= 0 ? "+" : ""}${val.toFixed(2)}`;
 
   $("valVal").textContent = signedVal;
   $("aroVal").textContent = aro.toFixed(2);
-  $("energyVal").textContent = `${Math.round(Math.max(0, Math.min(1, eng)) * 100)}%`;
+  $("energyVal").textContent = `${engPct}%`;
   const halfWidth = Math.min(50, Math.abs(val) * 50);
   $("valBar").style.width = `${halfWidth}%`;
   $("valBar").style.marginLeft = val >= 0 ? "50%" : `${50 - halfWidth}%`;
   $("aroBar").style.width = `${Math.round(Math.max(0, Math.min(1, aro)) * 100)}%`;
-  $("energyBar").style.width = `${Math.round(Math.max(0, Math.min(1, eng)) * 100)}%`;
+  const eBar = $("energyBar");
+  eBar.style.width = `${engPct}%`;
+  eBar.className = "gauge-fill" + (meta.status === "starving" ? " red" : (meta.status === "hungry" ? " amber" : ""));
+  const eText = $("energyTokensText");
+  if (eText && meta.total_budget) {
+    const statusTag = meta.status === "starving" ? " · 饿瘪了" : (meta.status === "hungry" ? " · 有点饿" : "");
+    eText.textContent = `今日已用 ${formatTokens(meta.used_tokens)} / ${formatTokens(meta.total_budget)} tokens${statusTag}`;
+  }
 
   $("moodHint").textContent = e.mood_hint || "心情平和自然";
   $("moodReason").textContent = e.last_reason ? `原因：${e.last_reason}` : "暂无近期情绪波动原因";
@@ -423,6 +439,17 @@ $("noteInput").addEventListener("keydown", (e) => {
     addNoteFromInput();
   }
 });
+$("btnFeedTokens").onclick = async () => {
+  try {
+    const res = await api("/metabolism/feed", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tokens: 200000 }),
+    });
+    setToast(`已给氢仔加餐 +200K（当前剩余 ${Math.round((res.energy_ratio || 0) * 100)}%）`);
+    await loadStatus();
+  } catch (err) { setToast(`投喂失败：${err.message}`); }
+};
 $("btnThink").onclick = async () => {
   setToast("正在触发内省...");
   try {

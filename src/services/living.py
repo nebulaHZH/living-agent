@@ -182,6 +182,9 @@ class LivingAgentService:
             return []
 
         deltas = _merge_deltas([mem.triggered_deltas(now) for mem, _ in hits])
+        # 回忆只影响情绪，不扣除真实体力(energy)或覆盖当前专注(focus)
+        deltas.pop("energy", None)
+        deltas.pop("focus", None)
         if deltas:
             emotion.apply_deltas(deltas, now=now)
             self.amygdala.save_emotion_state(emotion, source=source)
@@ -295,8 +298,15 @@ class LivingAgentService:
                     return {"error": str(exc)}
                 return {"action": "add", "note": note}
             if act in {"done", "undone"}:
+                was_done = any(n.get("id") == note_id and n.get("done") for n in self.mind_stream.load().get("notes", []))
                 updated = self.mind_stream.toggle_note(note_id, done=(act == "done"), now=now)
-                return {"action": act, "note": updated} if updated else {"error": "note_not_found"}
+                if not updated:
+                    return {"error": "note_not_found"}
+                res_payload: dict[str, Any] = {"action": act, "note": updated}
+                if act == "done" and not was_done and updated.get("kind") != "routine":
+                    self.mind_stream.feed_tokens(50_000, now=now)
+                    res_payload["reward_tokens"] = 50_000
+                return res_payload
             if act == "remove":
                 ok = self.mind_stream.delete_note(note_id)
                 return {"action": "remove", "deleted": ok}
@@ -396,8 +406,11 @@ class LivingAgentService:
     ) -> dict[str, Any]:
         """单一意识流思考循环：可整理海马体、调用外部工具并经两级门控发往 Outbox。"""
         current_time = _utc_now(now)
+        display_now = now if (now is not None and now.tzinfo is not None) else datetime.now().astimezone()
+        meta = self.mind_stream.get_metabolism(now=display_now)
         emotion = self.amygdala.get_or_create_emotion_state()
         emotion.decay_to_baseline(current_time)
+        emotion.energy = float(meta["energy_ratio"])
         # 睡眠整理由 MindLoop 以 kind="sleep_consolidate" 事件触发，历史快照据此标记来源
         is_sleep = trigger_event is not None and trigger_event.kind == "sleep_consolidate"
         self.amygdala.save_emotion_state(emotion, source="sleep" if is_sleep else "decay")
@@ -453,12 +466,13 @@ class LivingAgentService:
             '  "next_check_minutes": null 或正数\n'
             "}"
         )
-        display_now = now if (now is not None and now.tzinfo is not None) else datetime.now().astimezone()
         mood_detail = f"（{emotion.last_reason}）" if emotion.last_reason else ""
         directive = emotion.speech_directive(local_hour=display_now.hour)
+        pct_left = round(float(meta["energy_ratio"]) * 100)
         lines = [
             f"现在时间：{display_now.strftime('%Y-%m-%d %H:%M')}" + (f"（{elapsed_hint}）" if elapsed_hint else ""),
             f"当前状态倾向：{directive}{mood_detail}",
+            f"今日口粮（Token 代谢）：剩余 {pct_left}%（已用 {meta['used_tokens']:,} / {meta['total_budget']:,}）",
         ]
         if stream_state["thoughts"]:
             lines.append("刚才心里闪过的念头：")
@@ -599,12 +613,10 @@ class LivingAgentService:
         deltas = decision.get("emotion_deltas")
         if isinstance(deltas, dict) and deltas:
             clean_deltas = dict(deltas)
-            # 防止后台自省或低精力时正反馈自扣精力到归零
+            # energy 由真实 Token 代谢决定，禁止 LLM 自行往下扣精力
             raw_energy_delta = clean_deltas.get("energy")
             if isinstance(raw_energy_delta, (int, float)) and raw_energy_delta < 0:
-                is_bg = trigger_event is not None and trigger_event.kind in {"internal_think", "spontaneous_think"}
-                if is_bg or emotion.energy <= 0.4:
-                    clean_deltas.pop("energy", None)
+                clean_deltas.pop("energy", None)
             reason = decision.get("reason")
             emotion.apply_deltas(
                 clean_deltas,
@@ -707,10 +719,18 @@ class LivingAgentService:
             is_user_interaction=is_user_msg,
         )
 
+        pop_usage = getattr(self.llm, "pop_token_usage", None)
+        used_tokens = int(pop_usage()) if callable(pop_usage) else 0
+        meta = self.mind_stream.consume_tokens(used_tokens, now=display_now)
+        if emotion.energy != float(meta["energy_ratio"]):
+            emotion.energy = float(meta["energy_ratio"])
+            self.amygdala.save_emotion_state(emotion, source="metabolism")
+
         return {
             "thought": thought_text,
             "curiosities": updated_stream["curiosities"],
             "emotion": _emotion_snapshot(emotion),
+            "metabolism": meta,
             "recalled": recalled,
             "should_send": should_send,
             "act": act,
@@ -911,13 +931,17 @@ class LivingAgentService:
     def get_status(self, now: datetime | None = None) -> dict[str, Any]:
         """返回杏仁核当前状态、海马体概览、短期意识流、消息总数与待发 Outbox 数量。"""
         current_time = _utc_now(now)
+        display_now = now if (now is not None and now.tzinfo is not None) else datetime.now().astimezone()
         emotion = self.amygdala.get_or_create_emotion_state()
         emotion.decay_to_baseline(current_time)
+        meta = self.mind_stream.get_metabolism(now=display_now)
+        emotion.energy = float(meta["energy_ratio"])
         memories = self.hippocampus.list_memories()
         minimal_count = sum(1 for m in memories if m.is_minimal())
         stream = self.mind_stream.load()
         return {
             "emotion": _emotion_snapshot(emotion),
+            "metabolism": meta,
             "memories": {
                 "total": len(memories),
                 "minimal": minimal_count,

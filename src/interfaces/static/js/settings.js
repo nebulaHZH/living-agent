@@ -17,6 +17,8 @@ async function loadSettings() {
     ? `已保存：${cfg.embedding_api_key_masked}（留空保持不变）`
     : "留空复用对话 API Key";
   $("cfgAllowedDirs").value = Array.isArray(cfg.allowed_project_dirs) ? cfg.allowed_project_dirs.join("\n") : "";
+  $("cfgDailyTokenBudget").value = String(cfg.daily_token_budget || 500000);
+  $("cfgHungryThresholdPct").value = String(cfg.hungry_threshold_pct || 20);
   $("cfgWecomBotId").value = cfg.wecom_bot_id || "";
   $("cfgWecomSecret").value = "";
   $("cfgWecomSecret").placeholder = cfg.has_wecom_bot_secret
@@ -76,6 +78,10 @@ $("btnSaveSettings").onclick = async () => {
         .map((s) => s.trim())
         .filter(Boolean),
     };
+    const budgetVal = parseInt($("cfgDailyTokenBudget").value, 10);
+    if (Number.isFinite(budgetVal) && budgetVal >= 10000) payload.daily_token_budget = budgetVal;
+    const hungryVal = parseInt($("cfgHungryThresholdPct").value, 10);
+    if (Number.isFinite(hungryVal) && hungryVal >= 1 && hungryVal <= 80) payload.hungry_threshold_pct = hungryVal;
     const key = $("cfgApiKey").value.trim();
     if (key) payload.api_key = key;
     const embKey = $("cfgEmbedApiKey").value.trim();
