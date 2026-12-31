@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 import sqlite3
 import tempfile
@@ -121,6 +122,20 @@ class TestHumanlikeSpeech(unittest.TestCase):
         # 3h 后 irritation (3h 半衰期) 从 0.7 向 0.1 衰减一半到 0.4
         s.decay_to_baseline(now=t0 + timedelta(hours=3))
         self.assertAlmostEqual(s.irritation, 0.4, places=4)
+
+    def test_sleep_consolidate_event_tags_emotion_history_as_sleep(self) -> None:
+        llm = SplitBrainMouthLLM()
+        llm.next_decision = {"thought": "整理一下", "emotion_deltas": {"energy": 0.2}, "should_send": False}
+        event = IncomingEvent("web", "s1", "sleep", kind="sleep_consolidate", source="system")
+
+        with Session(self.engine) as session:
+            LivingAgentService(session, llm).think(trigger_event=event)
+
+        history = Path(self._tmpdir.name) / "emotion_history.jsonl"
+        sources = [json.loads(line)["source"] for line in history.read_text(encoding="utf-8").splitlines()]
+        self.assertIn("sleep", sources)
+        self.assertNotIn("decay", sources)
+        self.assertNotIn("decision", sources)
 
     def test_brain_mouth_split_and_work_vs_casual_cue(self) -> None:
         llm = SplitBrainMouthLLM()
