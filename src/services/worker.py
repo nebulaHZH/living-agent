@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 import json
 import os
@@ -26,7 +26,7 @@ from src.storage.repositories import WorkerJobRepository
 CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
 EventCallback = Callable[[IncomingEvent], Awaitable[Any]]
 TraceCallback = Callable[[dict[str, Any]], None]
-AllowedDirsProvider = Callable[[], list[str | Path]]
+AllowedDirsProvider = Callable[[], Sequence[str | Path]]
 
 SELF_REPO_ROOT = Path(__file__).resolve().parents[2]
 _SUPPORTED_AGENTS = {"claude", "codex", "pi", "agy"}
@@ -315,7 +315,7 @@ class WorkerManager:
         engine: Engine,
         on_event: EventCallback,
         *,
-        allowed_dirs: list[str | Path] | None = None,
+        allowed_dirs: Sequence[str | Path] | None = None,
         allowed_dirs_provider: AllowedDirsProvider | None = None,
         auto_run_worktree: bool = False,
         timeout_seconds: int = 300,
@@ -972,10 +972,11 @@ class WorkerManager:
                         **extra,
                     )
                     assert proc.stdout is not None and proc.stderr is not None
+                    stdout = proc.stdout
 
                     async def _drain_stdout() -> None:
                         while True:
-                            line_bytes = await proc.stdout.readline()
+                            line_bytes = await stdout.readline()
                             if not line_bytes:
                                 break
                             line_str = line_bytes.decode("utf-8", errors="replace")
