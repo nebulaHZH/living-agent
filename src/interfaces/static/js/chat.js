@@ -1,5 +1,75 @@
 /* 会话管理、消息流渲染、输入框与 WebSocket 实时推送 */
 
+let activityStepsExpanded = false;
+
+function buildStepListNodes(container, steps) {
+  container.innerHTML = "";
+  if (!steps.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-mini";
+    empty.textContent = "尚无详细思考步骤";
+    container.appendChild(empty);
+    return;
+  }
+  for (const s of steps) {
+    const row = document.createElement("div");
+    row.className = `thinking-step ${s.kind || "thought"}`;
+    const tag = document.createElement("span");
+    tag.className = "thinking-step-tag";
+    tag.textContent = s.kind === "tool" ? "行动" : (s.kind === "speaking" ? "回复" : "思考");
+    const txt = document.createElement("span");
+    txt.textContent = s.text || "";
+    row.append(tag, txt);
+    container.appendChild(row);
+  }
+  container.scrollTop = container.scrollHeight;
+}
+
+function renderLiveActivityPanel() {
+  const isThinking = mindActivity.state === "thinking";
+  const steps = Array.isArray(mindActivity.steps) ? mindActivity.steps : [];
+  const taskText = mindActivity.task || (isThinking ? "正在处理当前事件…" : "暂无近期活动");
+  const detailText = isThinking
+    ? (mindActivity.detail || "正在思考…")
+    : (steps.length ? `最近一次共 ${steps.length} 步（点击展开回看）` : "空闲待命中");
+
+  const dot = $("liveActivityDot");
+  if (dot) dot.className = "status-dot" + (isThinking ? " on" : "");
+  const badge = $("liveActivityBadge");
+  if (badge) {
+    badge.className = isThinking ? "pill-amber" : "pill-sage";
+    badge.textContent = isThinking ? "思考中" : "空闲";
+  }
+  const taskEl = $("liveActivityTask");
+  if (taskEl) taskEl.textContent = taskText;
+  const detailEl = $("liveActivityDetail");
+  if (detailEl) detailEl.textContent = detailText;
+
+  const toggleBtn = $("btnToggleActivitySteps");
+  if (toggleBtn) toggleBtn.textContent = activityStepsExpanded ? "收起" : `展开${steps.length ? `(${steps.length})` : ""}`;
+
+  const stepsBox = $("liveActivitySteps");
+  if (stepsBox) {
+    stepsBox.classList.toggle("hidden", !activityStepsExpanded);
+    if (activityStepsExpanded) buildStepListNodes(stepsBox, steps);
+  }
+
+  const modal = $("activityDetailModal");
+  if (modal && !modal.classList.contains("hidden")) {
+    $("activityModalBadge").className = isThinking ? "pill-amber" : "pill-sage";
+    $("activityModalBadge").textContent = isThinking ? "思考中" : "已完成";
+    $("activityModalTask").textContent = taskText;
+    buildStepListNodes($("activityModalSteps"), steps);
+  }
+}
+
+function focusLiveActivityInMindStream() {
+  $("inspector").classList.remove("hidden");
+  switchTab("brain");
+  activityStepsExpanded = true;
+  renderLiveActivityPanel();
+}
+
 function renderThinkingIndicator() {
   const existing = $("thinkingBubble");
   if (existing) existing.remove();
@@ -15,65 +85,32 @@ function renderThinkingIndicator() {
   const wrap = document.createElement("div");
   wrap.className = "thinking-bubble";
   wrap.id = "thinkingBubble";
-
-  const avatar = document.createElement("div");
-  avatar.className = "agent-avatar";
-  avatar.innerHTML = "<span class=\"agent-avatar-dot\"></span>";
-
-  const card = document.createElement("div");
-  card.className = "thinking-card";
-  const head = document.createElement("div");
-  head.className = "thinking-head";
-  const title = document.createElement("span");
-  title.textContent = mindActivity.detail || "正在思考…";
-  const dots = document.createElement("span");
-  dots.className = "thinking-dots";
-  dots.innerHTML = "<span></span><span></span><span></span>";
-  head.append(title, dots);
-  card.appendChild(head);
-
-  const steps = Array.isArray(mindActivity.steps) ? mindActivity.steps : [];
-  if (steps.length) {
-    const stepBox = document.createElement("div");
-    stepBox.className = "thinking-steps";
-    for (const s of steps) {
-      const row = document.createElement("div");
-      row.className = `thinking-step ${s.kind || "thought"}`;
-      const tag = document.createElement("span");
-      tag.className = "thinking-step-tag";
-      tag.textContent = s.kind === "tool" ? "行动" : (s.kind === "speaking" ? "回复" : "思考");
-      const txt = document.createElement("span");
-      txt.textContent = s.text || "";
-      row.append(tag, txt);
-      stepBox.appendChild(row);
-    }
-    card.appendChild(stepBox);
-    stepBox.scrollTop = stepBox.scrollHeight;
-  }
-
-  wrap.append(avatar, card);
+  wrap.title = "点击在右侧「意识流」查看详细思考过程";
+  wrap.onclick = focusLiveActivityInMindStream;
+  wrap.innerHTML = "<div class=\"agent-avatar\"><span class=\"agent-avatar-dot\"></span></div><span>正在思考…（点击查看意识流）</span><span class=\"thinking-dots\"><span></span><span></span><span></span></span>";
   list.appendChild(wrap);
   const stream = $("stream");
   stream.scrollTop = stream.scrollHeight;
 }
 
 function applyMindActivity(act) {
-  mindActivity = act || { state: "idle", detail: "", channel: "", session_id: "", steps: [] };
+  mindActivity = act || { state: "idle", task: "", detail: "", channel: "", session_id: "", steps: [] };
   const pill = $("mindStatePill");
   if (pill) {
     if (mindActivity.state === "thinking") {
       pill.className = "pill-amber";
-      pill.textContent = mindActivity.detail || "思考中…";
+      pill.textContent = "思考中";
     } else {
       pill.className = "pill-sage";
       pill.textContent = "空闲";
     }
   }
   if (mindActivity.state === "thinking") {
-    setToast(mindActivity.detail || "氢仔正在思考…");
+    setToast(mindActivity.task ? `氢仔：${mindActivity.task}` : "氢仔正在思考…");
   } else {
     setToast("Enter 发送 · Shift+Enter 换行");
   }
+  renderLiveActivityPanel();
   renderThinkingIndicator();
 }
 

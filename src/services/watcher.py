@@ -41,7 +41,7 @@ class SandboxWatcher:
             if not entry.is_file():
                 continue
             rel = entry.relative_to(root)
-            if any(part.startswith(".") for part in rel.parts):
+            if any(part.startswith(".") for part in rel.parts) or (rel.parts and rel.parts[0] == "attachments"):
                 continue
             try:
                 st = entry.stat()

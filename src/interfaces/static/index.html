@@ -143,6 +143,25 @@
 
     <!-- Tab 1: Mind Stream & Amygdala -->
     <div class="inspector-body" id="tabBrainPanel">
+      <section class="card activity-card" id="liveActivityCard">
+        <div class="card-head">
+          <div class="card-title">
+            <span class="status-dot" id="liveActivityDot"></span>
+            <span>当前动态</span>
+          </div>
+          <div class="activity-head-actions">
+            <span class="pill-sage" id="liveActivityBadge">空闲</span>
+            <button class="activity-mini-btn" id="btnToggleActivitySteps" type="button">展开</button>
+            <button class="activity-mini-btn" id="btnExpandActivityModal" type="button" title="弹窗放大查看">放大</button>
+          </div>
+        </div>
+        <div class="activity-summary" id="liveActivitySummary">
+          <div class="activity-task" id="liveActivityTask">暂无近期活动</div>
+          <div class="activity-detail" id="liveActivityDetail">点击展开查看最近一次思考与行动步骤</div>
+        </div>
+        <div class="thinking-steps hidden" id="liveActivitySteps"></div>
+      </section>
+
       <section class="card">
         <div class="card-head">
           <div class="card-title">
@@ -418,6 +437,22 @@
         <button class="pri-btn" id="btnSaveWecom" type="button">保存企业微信</button>
       </div>
     </div>
+  </div>
+</div>
+
+<div class="modal-backdrop hidden" id="activityDetailModal">
+  <div class="modal settings-modal" style="max-width:660px;max-height:82vh;" role="dialog" aria-modal="true" aria-label="实时意识流详情">
+    <div class="settings-head" style="padding:14px 18px;">
+      <div class="card-head">
+        <div style="display:inline-flex;align-items:center;gap:8px;min-width:0;">
+          <span style="font-size:14.5px;font-weight:600;">实时意识流详情</span>
+          <span class="pill-sage" id="activityModalBadge">空闲</span>
+        </div>
+        <button class="icon-btn" id="btnCloseActivityModal" type="button">关闭</button>
+      </div>
+      <div class="modal-hint" id="activityModalTask">暂无近期活动</div>
+    </div>
+    <div class="sb-preview-body" id="activityModalSteps"></div>
   </div>
 </div>
 

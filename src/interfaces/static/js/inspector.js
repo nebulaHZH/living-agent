@@ -473,3 +473,18 @@ dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("over"); };
 dz.ondragleave = () => dz.classList.remove("over");
 dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove("over"); uploadFiles(e.dataTransfer.files); };
 
+const toggleLiveActivity = () => {
+  activityStepsExpanded = !activityStepsExpanded;
+  renderLiveActivityPanel();
+};
+$("btnToggleActivitySteps").onclick = toggleLiveActivity;
+$("liveActivitySummary").onclick = toggleLiveActivity;
+$("btnExpandActivityModal").onclick = () => {
+  $("activityDetailModal").classList.remove("hidden");
+  renderLiveActivityPanel();
+};
+$("btnCloseActivityModal").onclick = () => $("activityDetailModal").classList.add("hidden");
+$("activityDetailModal").addEventListener("click", (ev) => {
+  if (ev.target === $("activityDetailModal")) $("activityDetailModal").classList.add("hidden");
+});
+

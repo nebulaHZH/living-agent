@@ -116,7 +116,15 @@ class MindLoop:
         self._bubble_tasks: set[asyncio.Task[None]] = set()
         self._retry_handles: set[asyncio.TimerHandle] = set()
         self._stop = False
-        self._activity: dict[str, Any] = {"state": "idle", "detail": "", "channel": "", "session_id": "", "steps": []}
+        self._activity: dict[str, Any] = {
+            "state": "idle",
+            "task": "",
+            "detail": "",
+            "channel": "",
+            "session_id": "",
+            "steps": [],
+            "updated_at": "",
+        }
 
     def set_active_target(self, channel: str | None, session_id: str | None) -> None:
         """记录最近活跃的用户会话，禁止内部/子 Agent 渠道覆盖。"""
@@ -168,6 +176,7 @@ class MindLoop:
         self,
         state: str,
         *,
+        task: str | None = None,
         detail: str = "",
         channel: str = "",
         session_id: str = "",
@@ -175,12 +184,32 @@ class MindLoop:
     ) -> None:
         self._activity = {
             "state": state,
+            "task": self._activity.get("task", "") if task is None else task,
             "detail": detail,
             "channel": channel,
             "session_id": session_id,
-            "steps": list(steps) if steps is not None else [],
+            "steps": list(self._activity.get("steps") or []) if steps is None else list(steps),
+            "updated_at": _utc_now().isoformat(),
         }
         self._broadcast_payload({"type": "mind_status", **self._activity}, is_status=True)
+
+    @staticmethod
+    def _describe_event_task(event: IncomingEvent, *, is_worker_callback: bool = False) -> str:
+        first_line = (event.content or "").strip().splitlines()[0].strip() if (event.content or "").strip() else ""
+        short = first_line[:56] + ("…" if len(first_line) > 56 else "")
+        if is_worker_callback:
+            return f"验收子任务：{short}" if short else "验收子任务回报"
+        if event.metadata.get("hungry_notify"):
+            return "口粮偏低，准备找你喊饿"
+        if event.kind == "sleep_consolidate":
+            return "后台整理长期记忆"
+        if event.kind == "spontaneous_think":
+            return "自主探索 / 查看便利贴"
+        if event.kind == "internal_think":
+            return "后台内省复盘"
+        if event.kind == "message":
+            return f"回复消息：{short}" if short else "回复用户消息"
+        return f"处理事件：{short}" if short else "处理外部事件"
 
     @staticmethod
     def _format_step_label(step: dict[str, Any]) -> tuple[str, str]:
@@ -196,7 +225,9 @@ class MindLoop:
                 "manage_notes": "更新便利贴",
                 "send_message": "发送消息",
                 "read_project_file": "阅读项目源码",
+                "project_read_file": "阅读项目源码",
                 "list_project_files": "浏览项目目录",
+                "project_list_files": "浏览项目目录",
                 "project_git_status": "查看 Git 状态",
                 "dispatch_worker": "派发编码任务",
                 "continue_worker_job": "继续推进任务",
@@ -216,13 +247,13 @@ class MindLoop:
             for key in ("path", "query", "title", "url", "command", "action", "topic", "text"):
                 val = args.get(key)
                 if isinstance(val, str) and val.strip():
-                    hint = val.strip().splitlines()[0][:60]
+                    hint = val.strip().splitlines()[0][:80]
                     break
             text = f"{label}：{hint}" if hint else label
             return "tool", text
         if kind == "speaking":
             return "speaking", str(step.get("text") or "正在组织回复…")
-        return "thought", str(step.get("text") or "").strip()[:240]
+        return "thought", str(step.get("text") or "").strip()[:300]
 
     def _on_think_step(self, step: dict[str, Any]) -> None:
         kind, text = self._format_step_label(step)
@@ -230,11 +261,11 @@ class MindLoop:
             return
         steps = list(self._activity.get("steps") or [])
         steps.append({"kind": kind, "text": text})
-        steps = steps[-12:]
+        steps = steps[-20:]
         detail = text if kind in {"tool", "speaking"} else str(self._activity.get("detail") or "正在思考…")
         self._set_activity(
             "thinking",
-            detail=detail[:80],
+            detail=detail[:90],
             channel=str(self._activity.get("channel") or ""),
             session_id=str(self._activity.get("session_id") or ""),
             steps=steps,
@@ -583,11 +614,14 @@ class MindLoop:
                 "internal_think": "正在内省…",
                 "spontaneous_think": "正在琢磨事情…",
             }.get(event.kind, "正在思考…")
+            task_summary = self._describe_event_task(event, is_worker_callback=is_worker_callback)
             self._set_activity(
                 "thinking",
+                task=task_summary,
                 detail=activity_label,
                 channel=think_event.channel,
                 session_id=think_event.session_id,
+                steps=[],
             )
             try:
                 if event.kind == "sleep_consolidate":
@@ -626,7 +660,12 @@ class MindLoop:
                     on_step=self._on_think_step,
                 )
             finally:
-                self._set_activity("idle")
+                self._set_activity(
+                    "idle",
+                    detail="已完成",
+                    channel=str(self._activity.get("channel") or ""),
+                    session_id=str(self._activity.get("session_id") or ""),
+                )
             if event.kind == "internal_think":
                 archived_res = service.archive_all_overflow(
                     keep_recent=self.history_limit,
