@@ -27,4 +27,4 @@
 ## 验证命令
 
 - **单元测试与 SQLite 集成测试**：`uv run python -m unittest discover -s tests -v`
-- **静态类型检查（mypy 非 strict 基线，仅检查 `src/`）**：`scripts/typecheck.sh`（等价于 `uv run mypy`）；代码改动后须保持零报错。
+- **静态类型检查（mypy 非 strict 基线，仅检查 `src/`）**：`uv run mypy`；代码改动后须保持零报错。
