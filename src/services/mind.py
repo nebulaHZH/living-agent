@@ -613,6 +613,18 @@ class MindLoop:
         try:
             async with lock:
                 return await asyncio.to_thread(self.process_one, event)
+        except Exception as exc:
+            if event.kind == "message" and event.source == "external":
+                self._broadcast_payload(
+                    {
+                        "type": "mind_error",
+                        "channel": event.channel,
+                        "session_id": event.session_id,
+                        "error": str(exc)[:300] or type(exc).__name__,
+                    },
+                    is_status=True,
+                )
+            raise
         finally:
             queue.task_done()
 

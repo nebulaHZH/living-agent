@@ -390,6 +390,16 @@ function connectWS() {
       }
       return;
     }
+    if (item.type === "mind_error") {
+      const errKey = scopedKey(item.channel, item.session_id);
+      const curKey = scopedKey(state.channel, state.sessionId);
+      setToast(`思考出错：${item.error || "未知异常"}`);
+      if (errKey === curKey) {
+        appendMessage("event", `思考出错（已保留你的消息，可重试）：${item.error || "未知异常"}`);
+      }
+      await Promise.all([loadStatus(), loadSessions()]);
+      return;
+    }
     if (item.type === "worker_trace") {
       handleWorkerTraceEvent(item);
       if (item.event === "round_end") {

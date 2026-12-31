@@ -547,6 +547,44 @@ class TestAutonomousMind(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_embed_failure_degrades_gracefully_and_think_error_broadcasts_mind_error(self) -> None:
+        class BrokenEmbedLLM(FakeMindLLM):
+            def embed(self, text: str) -> list[float]:
+                raise RuntimeError("embedding_timeout")
+
+        broken_emb = BrokenEmbedLLM()
+        broken_emb.next_decision = {"thought": "正常回复", "should_send": True, "reply_message": "收到了"}
+        with Session(self.engine) as session:
+            svc = LivingAgentService(session, broken_emb)
+            res = svc.think(trigger_event=IncomingEvent("web", "s1", "发不了截图怎么办"))
+            self.assertIsNotNone(res["sent_outbox"])
+            self.assertEqual(res["sent_outbox"]["content"], "收到了")
+            msgs = MessageRepository(session).list_recent("web:s1")
+            self.assertEqual([m.role for m in msgs], ["user", "assistant"])
+
+        class BrokenThinkLLM(FakeMindLLM):
+            def think(self, messages, tools=None, tool_dispatcher=None, *, max_steps=5, temperature=None):
+                raise RuntimeError("llm_502_bad_gateway")
+
+        async def _run_err() -> None:
+            loop = MindLoop(self.engine, lambda: BrokenThinkLLM(), debounce_seconds=0.0)
+            q = loop.subscribe_outbox(include_status=True)
+            await loop.submit(IncomingEvent("web", "s2", "还在吗"))
+            with self.assertRaisesRegex(RuntimeError, "llm_502_bad_gateway"):
+                await loop.drain_one()
+            await asyncio.sleep(0)
+            events: list[dict[str, Any]] = []
+            while not q.empty():
+                events.append(q.get_nowait())
+            err_events = [e for e in events if e.get("type") == "mind_error"]
+            self.assertEqual(len(err_events), 1)
+            self.assertIn("llm_502_bad_gateway", err_events[0]["error"])
+            with Session(self.engine) as session:
+                msgs = MessageRepository(session).list_recent("web:s2")
+                self.assertEqual([m.content for m in msgs], ["还在吗"])
+
+        asyncio.run(_run_err())
+
 
 if __name__ == "__main__":
     unittest.main()

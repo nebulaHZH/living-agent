@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
+import logging
 from pathlib import Path
 import random
 import re
@@ -24,6 +25,8 @@ from src.storage.repositories import (
     MessageRepository,
     OutboxRepository,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _merge_deltas(items: list[dict[str, float]], cap: float = 0.5) -> dict[str, float]:
@@ -172,7 +175,11 @@ class LivingAgentService:
         include_minimal: bool,
         source: str = "recall",
     ) -> list[dict[str, Any]]:
-        query_vec = self.llm.embed(query)
+        try:
+            query_vec = self.llm.embed(query)
+        except Exception:
+            logger.warning("Embedding failed during recall; continuing without memory recall", exc_info=True)
+            return []
         hits = self.hippocampus.search_memories(
             query_vec,
             now=now,
@@ -427,6 +434,17 @@ class LivingAgentService:
             scoped_session = f"{channel}:{session_id}"
             query_text = ""
 
+        history = self.messages.list_recent(scoped_session, limit=history_limit)
+        # 在读取 history 之后、任何外部网络调用（embed/LLM）之前立即落盘入站用户消息：
+        # 既避免 prompt 中重复出现，也保证异常或切换会话时绝不丢失用户提问
+        if trigger_event is not None and trigger_event.kind == "message" and trigger_event.source == "external":
+            self.messages.add_message(
+                session_id=scoped_session,
+                role="user",
+                content=stored_content(trigger_event.content, trigger_event.attachments),
+                now=current_time,
+            )
+
         recalled: list[dict[str, Any]] = []
         if query_text:
             recalled = self._recall_and_apply(
@@ -438,7 +456,6 @@ class LivingAgentService:
                 source="sleep" if is_sleep else "recall",
             )
 
-        history = self.messages.list_recent(scoped_session, limit=history_limit)
         persona_text = self.persona_store.load()
         stream_state = self.mind_stream.load()
         elapsed_hint = self.mind_stream.format_elapsed_since_interaction(current_time)
@@ -449,6 +466,8 @@ class LivingAgentService:
             "现在你是【脑（决策阶段）】，只负责调用工具、整理记忆、更新状态和规划说话意图，不直接写完整长台词。\n"
             "如果你答应了要立刻动手干某件活，可以先调 send_message 工具回对方一句，然后不中断继续调工具把活干完，干完再调 send_message 或在最后汇报；"
             "若本轮已通过 send_message 把话说完，最后 JSON 填 should_send: false 即可自然结束。\n"
+            "当对话或操作中暴露出自身能力缺口、反复摩擦或体验痛点时，不要只口头安抚或认命说「做不到」："
+            "先判断能否通过读源码、写沙箱工具或派子 Agent 改自己源码来根治，值得改的就顺手用 manage_notes(action=\"add\") 记成待办，或在回复里主动提出改造方案问对方要不要现在开干。\n"
             "严禁在输出里出现系统术语（watcher/沙箱/唤醒/跨轮）。按需调工具后，只输出严格 JSON：\n"
             "{\n"
             '  "thought": "此刻心里真实的念头（仅自己知道）",\n'
@@ -595,16 +614,6 @@ class LivingAgentService:
                 return spec.handler(**args)
             except Exception as exc:
                 return {"error": str(exc)}
-
-        # 在读取 history 之后、调用 LLM 之前立即落盘入站用户消息：
-        # 既避免 prompt 中重复出现，也保证思考期间切换会话或异常时不丢失用户提问
-        if trigger_event is not None and trigger_event.kind == "message" and trigger_event.source == "external":
-            self.messages.add_message(
-                session_id=scoped_session,
-                role="user",
-                content=stored_content(trigger_event.content, trigger_event.attachments),
-                now=current_time,
-            )
 
         decision = self.llm.think(
             messages,
