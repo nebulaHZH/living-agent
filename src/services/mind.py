@@ -328,12 +328,10 @@ class MindLoop:
         """重启恢复：将 SQLite 入站邮箱里未消化的外部消息/事件重新排入优先队列。"""
         with Session(self.engine) as session:
             rows = InboxRepository(session).recover_pending()
-        count = 0
-        for row in rows:
-            ev = InboxRepository.to_incoming_event(row)
+            events = [InboxRepository.to_incoming_event(row) for row in rows]
+        for ev in events:
             self._enqueue(ev)
-            count += 1
-        return count
+        return len(events)
 
     async def submit(self, event: IncomingEvent) -> dict[str, Any]:
         """接收入站事件：先初筛（0 LLM 成本），外部事件先落 SQLite 入站邮箱，再对同会话连发防抖合批。"""
