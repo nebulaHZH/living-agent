@@ -20,7 +20,7 @@ class TestAmygdalaDomain(unittest.TestCase):
     def test_domain_tables_registered(self) -> None:
         self.assertEqual(
             set(SQLModel.metadata.tables.keys()),
-            {"emotion_states", "memories", "messages", "outbox_messages", "worker_jobs"},
+            {"emotion_states", "memories", "messages", "inbox_events", "outbox_messages", "worker_jobs"},
         )
         cols = set(SQLModel.metadata.tables["emotion_states"].columns.keys())
         self.assertTrue({"id", "valence", "arousal", "mood_baseline", "last_reason", "updated_at"}.issubset(cols))
@@ -77,7 +77,7 @@ class TestAmygdalaStorage(unittest.TestCase):
     def test_init_db_creates_domain_tables(self) -> None:
         self.assertTrue(self.db_path.exists())
         table_names = set(inspect(self.engine).get_table_names())
-        self.assertEqual(table_names, {"emotion_states", "memories", "messages", "outbox_messages", "worker_jobs"})
+        self.assertEqual(table_names, {"emotion_states", "memories", "messages", "inbox_events", "outbox_messages", "worker_jobs"})
 
     def test_singleton_emotion_state_crud(self) -> None:
         t0 = datetime(2026, 2, 1, 10, 0, tzinfo=timezone.utc)

@@ -59,6 +59,7 @@ def init_db(engine: Engine | None = None) -> Engine:
     """Register domain tables and create all SQLModel metadata tables."""
     import src.domain.amygdala  # noqa: F401
     import src.domain.hippocampus  # noqa: F401
+    import src.domain.inbox  # noqa: F401
     import src.domain.message  # noqa: F401
     import src.domain.outbox  # noqa: F401
     import src.domain.worker  # noqa: F401

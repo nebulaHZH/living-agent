@@ -567,7 +567,7 @@ class TestAutonomousMind(unittest.TestCase):
                 raise RuntimeError("llm_502_bad_gateway")
 
         async def _run_err() -> None:
-            loop = MindLoop(self.engine, lambda: BrokenThinkLLM(), debounce_seconds=0.0)
+            loop = MindLoop(self.engine, lambda: BrokenThinkLLM(), debounce_seconds=0.0, max_retries=0)
             q = loop.subscribe_outbox(include_status=True)
             await loop.submit(IncomingEvent("web", "s2", "还在吗"))
             with self.assertRaisesRegex(RuntimeError, "llm_502_bad_gateway"):
@@ -584,6 +584,54 @@ class TestAutonomousMind(unittest.TestCase):
                 self.assertEqual([m.content for m in msgs], ["还在吗"])
 
         asyncio.run(_run_err())
+
+    def test_durable_inbox_recovers_on_restart_and_retries_without_duplicate_user_msg(self) -> None:
+        from src.storage.repositories import InboxRepository
+
+        class RetryThenOkLLM(FakeMindLLM):
+            def __init__(self) -> None:
+                super().__init__()
+                self.tries = 0
+
+            def think(self, messages, tools=None, tool_dispatcher=None, *, max_steps=5, temperature=None):
+                self.tries += 1
+                if self.tries == 1:
+                    raise RuntimeError("transient_502")
+                return {"thought": "重试成功", "should_send": True, "reply_message": "重试后回复成功"}
+
+        async def _run() -> None:
+            # 1) 提交进持久化邮箱，模拟未消费前直接「重启」：新 MindLoop.recover_pending_inbox() 应自动捞回
+            loop1 = MindLoop(self.engine, lambda: self.llm, debounce_seconds=1.0)
+            await loop1.submit(IncomingEvent("web", "dur1", "第一句"))
+            await loop1.submit(IncomingEvent("web", "dur1", "第二句"))
+            await loop1.stop()  # 模拟防抖期重启，内存队列清空但 SQLite 已有合并后的 pending 记录
+
+            retry_llm = RetryThenOkLLM()
+            loop2 = MindLoop(
+                self.engine,
+                lambda: retry_llm,
+                debounce_seconds=0.0,
+                max_retries=2,
+                retry_delays=(0.01, 0.02),
+            )
+            recovered = loop2.recover_pending_inbox()
+            self.assertEqual(recovered, 1)
+
+            # 第 1 次消费报错 -> 自动退避重入队
+            with self.assertRaisesRegex(RuntimeError, "transient_502"):
+                await loop2.drain_one()
+            await asyncio.sleep(0.03)
+
+            # 第 2 次重试成功 -> 状态变为 done，且用户消息不重复落库
+            res = await loop2.drain_one()
+            self.assertEqual(res["sent_outbox"]["content"], "重试后回复成功")
+            with Session(self.engine) as session:
+                self.assertEqual(InboxRepository(session).recover_pending(), [])
+                msgs = MessageRepository(session).list_recent("web:dur1")
+                user_msgs = [m.content for m in msgs if m.role == "user"]
+                self.assertEqual(user_msgs, ["第一句\n第二句"])
+
+        asyncio.run(_run())
 
 
 if __name__ == "__main__":

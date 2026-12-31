@@ -436,14 +436,23 @@ class LivingAgentService:
 
         history = self.messages.list_recent(scoped_session, limit=history_limit)
         # 在读取 history 之后、任何外部网络调用（embed/LLM）之前立即落盘入站用户消息：
-        # 既避免 prompt 中重复出现，也保证异常或切换会话时绝不丢失用户提问
-        if trigger_event is not None and trigger_event.kind == "message" and trigger_event.source == "external":
-            self.messages.add_message(
-                session_id=scoped_session,
-                role="user",
-                content=stored_content(trigger_event.content, trigger_event.attachments),
-                now=current_time,
-            )
+        # 既避免 prompt 中重复出现，也保证重试/异常/切换会话时绝不丢消息也不重复落库
+        if (
+            trigger_event is not None
+            and trigger_event.kind == "message"
+            and trigger_event.source == "external"
+            and not trigger_event.metadata.get("_user_saved")
+        ):
+            user_stored = stored_content(trigger_event.content, trigger_event.attachments)
+            already_last = bool(history and history[-1].role == "user" and history[-1].content == user_stored)
+            if not already_last:
+                self.messages.add_message(
+                    session_id=scoped_session,
+                    role="user",
+                    content=user_stored,
+                    now=current_time,
+                )
+            trigger_event.metadata["_user_saved"] = True
 
         recalled: list[dict[str, Any]] = []
         if query_text:

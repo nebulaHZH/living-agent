@@ -19,7 +19,7 @@ from src.agent.vision import stored_content
 from src.domain.amygdala import _utc_now
 from src.domain.event import EventPriority, IncomingEvent
 from src.services.living import LivingAgentService, _default_mind_stream_store, _is_quiet_hour, _outbox_dict
-from src.storage.repositories import AmygdalaRepository, MessageRepository, OutboxRepository
+from src.storage.repositories import AmygdalaRepository, InboxRepository, MessageRepository, OutboxRepository
 
 logger = logging.getLogger(__name__)
 _NON_USER_CHANNELS = frozenset({"sandbox", "agent", "system"})
@@ -58,6 +58,8 @@ class MindLoop:
         daily_wander_budget: int | None = None,
         wander_threshold_range: tuple[float, float] = (12.0, 28.0),
         bubble_delay_range: tuple[float, float] = (1.5, 3.0),
+        max_retries: int = 2,
+        retry_delays: tuple[float, ...] = (3.0, 10.0),
         rng: random.Random | None = None,
         external_tools: list[ToolSpec] | None = None,
         persona_store: PersonaStore | None = None,
@@ -84,6 +86,8 @@ class MindLoop:
         high_w = max(low_w, float(wander_threshold_range[1]))
         self.wander_threshold_range = (low_w, high_w)
         self.bubble_delay_range = bubble_delay_range
+        self.max_retries = max(0, int(max_retries))
+        self.retry_delays = tuple(max(0.0, float(d)) for d in retry_delays) or (3.0, 10.0)
         self._rng = rng or random.Random()
         self.external_tools = list(external_tools or [])
         self.persona_store = persona_store
@@ -110,6 +114,7 @@ class MindLoop:
         self._subscribers: dict[asyncio.Queue[dict[str, Any]], tuple[asyncio.AbstractEventLoop, bool]] = {}
         self._tasks: list[asyncio.Task[None]] = []
         self._bubble_tasks: set[asyncio.Task[None]] = set()
+        self._retry_handles: set[asyncio.TimerHandle] = set()
         self._stop = False
         self._activity: dict[str, Any] = {"state": "idle", "detail": "", "channel": "", "session_id": ""}
 
@@ -255,8 +260,23 @@ class MindLoop:
         if entry is not None:
             self._enqueue(entry[0])
 
+    @staticmethod
+    def _is_durable_event(event: IncomingEvent) -> bool:
+        return event.source == "external" and event.kind in {"message", "event"}
+
+    def recover_pending_inbox(self) -> int:
+        """重启恢复：将 SQLite 入站邮箱里未消化的外部消息/事件重新排入优先队列。"""
+        with Session(self.engine) as session:
+            rows = InboxRepository(session).recover_pending()
+        count = 0
+        for row in rows:
+            ev = InboxRepository.to_incoming_event(row)
+            self._enqueue(ev)
+            count += 1
+        return count
+
     async def submit(self, event: IncomingEvent) -> dict[str, Any]:
-        """接收入站事件：先初筛（0 LLM 成本），再对同会话连发消息短防抖合批。"""
+        """接收入站事件：先初筛（0 LLM 成本），外部事件先落 SQLite 入站邮箱，再对同会话连发防抖合批。"""
         wake, reason = should_wake_for_event(event)
         if not wake:
             if event.kind == "message" and not event.metadata.get("is_spam"):
@@ -285,13 +305,30 @@ class MindLoop:
                 prev_event.content = f"{prev_event.content}\n{event.content}"
                 prev_event.attachments = [*prev_event.attachments, *event.attachments]
                 prev_event.priority = min(prev_event.priority, event.priority)
+                prev_inbox_id = prev_event.metadata.get("_inbox_id")
+                if isinstance(prev_inbox_id, int):
+                    with Session(self.engine) as session:
+                        InboxRepository(session).append_merged(
+                            prev_inbox_id,
+                            event.content,
+                            extra_attachments=event.attachments,
+                            min_priority=int(prev_event.priority),
+                        )
                 merged = prev_event
             else:
+                if self._is_durable_event(event) and not isinstance(event.metadata.get("_inbox_id"), int):
+                    with Session(self.engine) as session:
+                        row = InboxRepository(session).enqueue(event)
+                        event.metadata["_inbox_id"] = row.id
                 merged = event
             handle = loop.call_later(self.debounce_seconds, self._flush_debounced, key)
             self._debounce_buf[key] = (merged, handle)
             return {"accepted": True, "queued": True, "debounced": True, "reason": ""}
 
+        if self._is_durable_event(event) and not isinstance(event.metadata.get("_inbox_id"), int):
+            with Session(self.engine) as session:
+                row = InboxRepository(session).enqueue(event)
+                event.metadata["_inbox_id"] = row.id
         self._enqueue(event)
         return {"accepted": True, "queued": True, "debounced": False, "reason": ""}
 
@@ -606,24 +643,62 @@ class MindLoop:
         async with lock:
             return await asyncio.to_thread(self.process_one, event, now)
 
+    def _schedule_retry(self, event: IncomingEvent, delay: float) -> None:
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+
+        def _fire() -> None:
+            self._retry_handles.discard(handle)
+            if not self._stop:
+                self._enqueue(event)
+
+        handle = loop.call_later(delay, _fire)
+        self._retry_handles.add(handle)
+
     async def drain_one(self) -> dict[str, Any]:
-        """从优先队列取出一条事件并在意识流锁保护下执行。"""
+        """从优先队列取出一条事件并在意识流锁保护下执行（支持持久化入站邮箱与退避重试）。"""
         queue, lock = self._ensure_loop_primitives()
         _, _, event = await queue.get()
+        raw_inbox_id = event.metadata.get("_inbox_id")
+        inbox_id = int(raw_inbox_id) if isinstance(raw_inbox_id, int) else None
         try:
+            if inbox_id is not None:
+                with Session(self.engine) as session:
+                    InboxRepository(session).mark_processing(inbox_id)
             async with lock:
-                return await asyncio.to_thread(self.process_one, event)
+                result = await asyncio.to_thread(self.process_one, event)
+            if inbox_id is not None:
+                with Session(self.engine) as session:
+                    InboxRepository(session).mark_done(inbox_id)
+            return result
         except Exception as exc:
-            if event.kind == "message" and event.source == "external":
-                self._broadcast_payload(
-                    {
-                        "type": "mind_error",
-                        "channel": event.channel,
-                        "session_id": event.session_id,
-                        "error": str(exc)[:300] or type(exc).__name__,
-                    },
-                    is_status=True,
-                )
+            err_msg = str(exc)[:300] or type(exc).__name__
+            attempts = int(event.metadata.get("_attempts", 0))
+            if inbox_id is not None and attempts < self.max_retries:
+                with Session(self.engine) as session:
+                    next_attempt = InboxRepository(session).mark_retry(inbox_id, err_msg)
+                event.metadata["_attempts"] = next_attempt
+                delay = self.retry_delays[min(attempts, len(self.retry_delays) - 1)]
+                self._schedule_retry(event, delay)
+            else:
+                if inbox_id is not None:
+                    with Session(self.engine) as session:
+                        InboxRepository(session).mark_failed(inbox_id, err_msg)
+                if event.kind == "message" and event.source == "external":
+                    suffix = f"（已自动重试 {self.max_retries} 次，可重发）" if (inbox_id is not None and self.max_retries > 0) else ""
+                    self._broadcast_payload(
+                        {
+                            "type": "mind_error",
+                            "channel": event.channel,
+                            "session_id": event.session_id,
+                            "error": f"{err_msg}{suffix}",
+                        },
+                        is_status=True,
+                    )
             raise
         finally:
             queue.task_done()
@@ -649,6 +724,7 @@ class MindLoop:
         self._stop = False
         self._loop = asyncio.get_running_loop()
         self._ensure_loop_primitives()
+        self.recover_pending_inbox()
         if not self._tasks:
             self._tasks = [
                 asyncio.create_task(self._worker_loop()),
@@ -660,6 +736,9 @@ class MindLoop:
         for _, handle in self._debounce_buf.values():
             handle.cancel()
         self._debounce_buf.clear()
+        for handle in list(self._retry_handles):
+            handle.cancel()
+        self._retry_handles.clear()
         for task in list(self._bubble_tasks):
             task.cancel()
         if self._bubble_tasks:
