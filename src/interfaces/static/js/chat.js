@@ -405,7 +405,7 @@ async function uploadOneImage(file) {
 }
 
 function addImageFiles(files) {
-  const images = Array.from(files || []).filter((f) => f.type.startsWith("image/"));
+  const images = Array.from(files || []).filter((f) => !f.type || f.type.startsWith("image/"));
   if (!images.length) return false;
   images.forEach(uploadOneImage);
   return true;
@@ -578,7 +578,16 @@ $("btnImage").onclick = () => $("imagePicker").click();
 $("imagePicker").onchange = (e) => { addImageFiles(e.target.files); e.target.value = ""; };
 // 粘贴：整个对话区（含输入框）；剪贴板里没有图片时不拦截，文字照常粘贴
 document.querySelector("main.main").addEventListener("paste", (e) => {
-  if (addImageFiles(e.clipboardData && e.clipboardData.files)) e.preventDefault();
+  const cd = e.clipboardData;
+  if (!cd) return;
+  let files = Array.from(cd.files);
+  if (!files.length) { // Firefox 粘贴截图时 files 常为空，图在 items 里
+    files = Array.from(cd.items)
+      .filter((it) => it.kind === "file" && it.type.startsWith("image/"))
+      .map((it) => it.getAsFile())
+      .filter((f) => f !== null);
+  }
+  if (addImageFiles(files)) e.preventDefault();
 });
 // 拖拽：用计数器避免 dragenter/dragleave 在子元素间切换时遮罩闪烁；右侧沙箱面板在 main 之外，不受影响
 let dragDepth = 0;
@@ -590,8 +599,7 @@ dropZone.addEventListener("dragenter", (e) => {
   $("dropOverlay").classList.remove("hidden");
 });
 dropZone.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
-dropZone.addEventListener("dragleave", (e) => {
-  if (!hasFiles(e)) return;
+dropZone.addEventListener("dragleave", () => { // 部分浏览器此时 types 已为空，不能再用 hasFiles 判断
   dragDepth = Math.max(0, dragDepth - 1);
   if (dragDepth === 0) $("dropOverlay").classList.add("hidden");
 });
