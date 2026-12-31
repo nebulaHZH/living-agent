@@ -70,7 +70,7 @@ def validate_public_url(url: str, *, resolve_dns: bool = True) -> str:
         except OSError:
             return cleaned
         for info in infos:
-            addr = info[4][0]
+            addr = str(info[4][0])
             if _is_disallowed_ip(addr):
                 raise ValueError("private_ip_blocked")
     return cleaned
@@ -215,7 +215,7 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         super().__init__()
         self._resolve_dns = resolve_dns
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
         validate_public_url(newurl, resolve_dns=self._resolve_dns)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 

@@ -243,7 +243,7 @@ class DesktopCompanionApp:
             self._start_tray()
         threading.Thread(target=self._run_ws_notifier, name="living-agent-notifier", daemon=True).start()
 
-        self.window = webview.create_window(
+        window = webview.create_window(
             title=APP_TITLE,
             url=BASE_URL,
             width=1320,
@@ -251,8 +251,10 @@ class DesktopCompanionApp:
             min_size=(980, 660),
             text_select=True,
         )
-        self.window.events.closing += self._on_window_closing
-        self.window.events.shown += lambda: threading.Thread(target=_apply_window_icon, daemon=True).start()
+        assert window is not None
+        self.window = window
+        window.events.closing += self._on_window_closing
+        window.events.shown += lambda: threading.Thread(target=_apply_window_icon, daemon=True).start()
         if sys.platform == "win32":
             webview.start(gui="edgechromium")
         else:

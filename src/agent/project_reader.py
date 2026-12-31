@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 import subprocess
 from typing import Any
@@ -26,7 +26,7 @@ def _is_sensitive(path: Path) -> bool:
 class ProjectReader:
     """在白名单项目目录内提供只读列目录、读文件与 Git 状态查询。"""
 
-    def __init__(self, get_allowed_dirs: Callable[[], list[str | Path]]) -> None:
+    def __init__(self, get_allowed_dirs: Callable[[], Sequence[str | Path]]) -> None:
         self._get_allowed_dirs = get_allowed_dirs
 
     def allowed_roots(self) -> list[Path]:
