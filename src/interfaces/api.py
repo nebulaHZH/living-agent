@@ -21,6 +21,7 @@ from src.agent.llm import LLMClient, LLMConfigStore, OpenAILLMClient, ToolSpec
 from src.agent.persona import MindStreamStore, PersonaStore
 from src.agent.project_reader import ProjectReader
 from src.agent.sandbox import DockerSandbox
+from src.agent.vision import stored_content
 from src.agent.web_tools import WebTools
 from src.domain.event import EventPriority, IncomingEvent
 from src.interfaces.autostart import get_autostart_status, set_autostart
@@ -105,6 +106,7 @@ class InboxRequest(BaseModel):
     priority: int = int(EventPriority.NORMAL)
     tags: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    attachments: list[str] = Field(default_factory=list)  # 图片附件本地路径，缺省兼容旧调用方
     wait: bool = False
 
 
@@ -424,6 +426,7 @@ def create_app(
             priority=body.priority,
             tags=body.tags,
             metadata=body.metadata,
+            attachments=body.attachments,
         )
         if body.wait:
             wake, reason = should_wake_for_event(incoming)
@@ -433,7 +436,7 @@ def create_app(
                         MessageRepository(session).add_message(
                             session_id=incoming.scoped_session_id,
                             role="user",
-                            content=incoming.content,
+                            content=stored_content(incoming.content, incoming.attachments),
                             now=incoming.created_at,
                         )
                 return {"accepted": False, "reason": reason}

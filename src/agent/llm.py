@@ -226,6 +226,13 @@ def _estimate_messages_chars(messages: list[dict[str, Any]]) -> int:
         content = msg.get("content")
         if isinstance(content, str):
             total += len(content)
+        elif isinstance(content, list):
+            # 多模态块：图片 base64 不计入字符预算，每张按固定 1000 估算，避免误触发上下文压缩
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    total += len(str(part.get("text") or ""))
+                else:
+                    total += 1000
         elif content is not None:
             total += len(json.dumps(content, ensure_ascii=False))
         tool_calls = msg.get("tool_calls")

@@ -32,6 +32,7 @@ class IncomingEvent:
     priority: int = EventPriority.NORMAL
     tags: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
+    attachments: list[str] = field(default_factory=list)  # 图片附件的本地路径
     created_at: datetime = field(default_factory=_utc_now)
 
     @property
