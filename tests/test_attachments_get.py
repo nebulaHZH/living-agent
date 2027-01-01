@@ -41,6 +41,8 @@ class AttachmentsGetTests(unittest.TestCase):
         self.assertEqual(res.content, data)
         self.assertEqual(res.headers["content-type"], "image/png")
         self.assertIn("immutable", res.headers["cache-control"])
+        self.assertNotIn("no-store", res.headers["cache-control"])
+        self.assertNotIn("pragma", res.headers)
 
     def test_invalid_names_rejected(self) -> None:
         (self.dir.parent / "secret.png").write_bytes(b"secret")

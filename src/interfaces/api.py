@@ -46,10 +46,13 @@ _ATTACHMENT_MEDIA_TYPES = {
 }
 
 
+_NO_CACHE_HEADERS = {"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache"}
+
+
 class _NoCacheStaticFiles(StaticFiles):
     async def get_response(self, path: str, scope: Any) -> Any:
         response = await super().get_response(path, scope)
-        response.headers["Cache-Control"] = "no-store"
+        response.headers.update(_NO_CACHE_HEADERS)
         return response
 
 
@@ -272,7 +275,7 @@ def create_app(
     def index() -> HTMLResponse:
         return HTMLResponse(
             _STATIC_INDEX.read_text(encoding="utf-8"),
-            headers={"Cache-Control": "no-store"},
+            headers=_NO_CACHE_HEADERS,
         )
 
     @app.get("/sessions")
